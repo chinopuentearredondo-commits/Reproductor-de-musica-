@@ -210,6 +210,7 @@ class MainActivity : ComponentActivity() {
         inPipMode.value = isInPictureInPictureMode
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
     private fun buildPipParams(): PictureInPictureParams {
         val isPlaying = viewModel.playbackState.value.isPlaying
         val prevAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
