@@ -1,0 +1,502 @@
+package com.example.ui
+
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.AudioFolder
+import com.example.data.AudioTrack
+import com.example.data.EqualizerState
+import com.example.data.LibraryViewMode
+import com.example.data.ListeningStatsSummary
+import com.example.data.NavTab
+import com.example.data.PlaybackUiState
+import com.example.data.PlaylistSummary
+import com.example.data.PreferencesRepository
+import com.example.data.SonoraRepository
+import com.example.data.SortOption
+import com.example.data.ThumbnailStyle
+import com.example.data.UserPreferences
+import com.example.playback.PlaybackController
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class LibraryHeaderState(
+    val title: String = "Todas las canciones",
+    val subtitle: String? = null,
+    val viewMode: LibraryViewMode = LibraryViewMode.SONGS,
+    val activeFilterFolderPath: String? = null,
+    val activeFilterAlbum: String? = null,
+    val activeFilterArtist: String? = null,
+    val activeFilterFormat: String? = null,
+    val activeFilterRatedOnly: Boolean = false,
+    val activePlaylistId: Long? = null,
+)
+
+data class DialogsState(
+    val showContextMenu: Boolean = false,
+    val showListOptionsSheet: Boolean = false,
+    val showDisplaySettings: Boolean = false,
+    val showFolderPicker: Boolean = false,
+    val showSleepTimerSheet: Boolean = false,
+    val showCreatePlaylistDialog: Boolean = false,
+    val showAddToPlaylistSheet: List<String>? = null,
+)
+
+class MainViewModel(
+    private val repository: SonoraRepository,
+    private val preferences: PreferencesRepository,
+    val playbackController: PlaybackController,
+) : ViewModel() {
+
+    private val _selectedTab = MutableStateFlow(NavTab.LIBRARY)
+    val selectedTab: StateFlow<NavTab> = _selectedTab.asStateFlow()
+
+    private val _libraryHeader = MutableStateFlow(LibraryHeaderState())
+    val libraryHeader: StateFlow<LibraryHeaderState> = _libraryHeader.asStateFlow()
+
+    private val _dialogs = MutableStateFlow(DialogsState())
+    val dialogs: StateFlow<DialogsState> = _dialogs.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _searchFormatFilter = MutableStateFlow<String?>(null)
+    val searchFormatFilter: StateFlow<String?> = _searchFormatFilter.asStateFlow()
+
+    private val _isSelectionMode = MutableStateFlow(false)
+    val isSelectionMode: StateFlow<Boolean> = _isSelectionMode.asStateFlow()
+
+    private val _selectedTrackIds = MutableStateFlow<Set<String>>(emptySet())
+    val selectedTrackIds: StateFlow<Set<String>> = _selectedTrackIds.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    val isScanning: StateFlow<Boolean> = repository.isScanning
+    val hasPermission: StateFlow<Boolean> = repository.hasPermission
+
+    val userPreferences: StateFlow<UserPreferences> = preferences.userPreferences.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = UserPreferences(),
+    )
+
+    val allRawTracks: StateFlow<List<AudioTrack>> = repository.allRawTracks.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val baseLibraryTracks: StateFlow<List<AudioTrack>> = repository.filteredSortedTracks.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val folders: StateFlow<List<AudioFolder>> = repository.folders.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val playlists: StateFlow<List<PlaylistSummary>> = repository.playlists.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val visibleLibraryTracks: StateFlow<List<AudioTrack>> = combine(
+        baseLibraryTracks,
+        _libraryHeader,
+        playlists,
+    ) { tracks, header, allPlaylists ->
+        when {
+            header.activeFilterFolderPath != null -> tracks.filter { it.folderPath == header.activeFilterFolderPath }
+            header.activeFilterAlbum != null -> tracks.filter { it.album == header.activeFilterAlbum }
+            header.activeFilterArtist != null -> tracks.filter { it.artist == header.activeFilterArtist }
+            header.activeFilterFormat != null -> tracks.filter { it.format.equals(header.activeFilterFormat, ignoreCase = true) }
+            header.activeFilterRatedOnly -> tracks.filter { it.rating > 0 }.sortedByDescending { it.rating }
+            header.activePlaylistId != null -> {
+                val pl = allPlaylists.firstOrNull { it.id == header.activePlaylistId }
+                val byId = tracks.associateBy { it.id }
+                pl?.trackIds?.mapNotNull { byId[it] } ?: emptyList()
+            }
+            else -> tracks
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val searchResults: StateFlow<List<AudioTrack>> = combine(
+        baseLibraryTracks,
+        _searchQuery,
+        _searchFormatFilter,
+    ) { tracks, query, fmt ->
+        val q = query.trim().lowercase()
+        tracks.filter { track ->
+            val fmtMatch = fmt == null || track.format.equals(fmt, ignoreCase = true)
+            val textMatch = q.isEmpty() ||
+                track.title.lowercase().contains(q) ||
+                track.artist.lowercase().contains(q) ||
+                track.album.lowercase().contains(q) ||
+                track.folderName.lowercase().contains(q) ||
+                track.format.lowercase().contains(q)
+            fmtMatch && textMatch
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val listeningStats: StateFlow<ListeningStatsSummary> = combine(
+        repository.listeningStats,
+        playbackController.sessionListenedMs,
+    ) { summary, sessionMs ->
+        summary.copy(sessionMs = sessionMs)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = ListeningStatsSummary(),
+    )
+
+    val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
+    val equalizerState: StateFlow<EqualizerState> = playbackController.equalizerState
+
+    init {
+        viewModelScope.launch {
+            repository.refreshPermissionState()
+            if (repository.hasPermission.value) {
+                repository.rescanAll()
+            }
+        }
+        viewModelScope.launch {
+            allRawTracks.collect { updated ->
+                playbackController.refreshTrackMetadata(updated)
+            }
+        }
+    }
+
+    fun selectTab(tab: NavTab) {
+        _selectedTab.value = tab
+    }
+
+    fun onPermissionResult(granted: Boolean) {
+        repository.refreshPermissionState()
+        if (granted) {
+            rescanLibrary()
+        } else {
+            _messages.tryEmit("Puedes agregar carpetas manualmente o crear pistas de prueba")
+        }
+    }
+
+    fun rescanLibrary() {
+        viewModelScope.launch {
+            _messages.tryEmit("Escaneando carpetas de audio…")
+            val count = repository.rescanAll()
+            val total = allRawTracks.value.size
+            _messages.tryEmit("Biblioteca actualizada ($total canciones, $count del sistema)")
+        }
+    }
+
+    fun addSafFolder(uri: Uri) {
+        viewModelScope.launch {
+            val added = repository.addSafFolder(uri)
+            if (added > 0) {
+                _messages.tryEmit("Carpeta agregada con $added canciones")
+            } else {
+                _messages.tryEmit("Carpeta agregada (no se encontraron archivos de audio)")
+            }
+        }
+    }
+
+    fun removeSafFolder(uri: String) {
+        viewModelScope.launch {
+            repository.removeSafFolder(uri)
+            _messages.tryEmit("Carpeta eliminada de la lista")
+        }
+    }
+
+    fun importAudioFiles(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val added = repository.importAudioFiles(uris)
+            _messages.tryEmit("Se importaron $added archivos de audio")
+        }
+    }
+
+    fun createDemoTracks() {
+        viewModelScope.launch {
+            val count = repository.createLocalDemoTracks()
+            _messages.tryEmit("Se generaron $count pistas locales de prueba")
+        }
+    }
+
+    fun removeDemoTracks() {
+        viewModelScope.launch {
+            repository.removeLocalDemoTracks()
+            _messages.tryEmit("Pistas de prueba eliminadas")
+        }
+    }
+
+    fun toggleFolderEnabled(folderPath: String, enabled: Boolean) {
+        viewModelScope.launch {
+            preferences.toggleFolderEnabled(folderPath, enabled)
+        }
+    }
+
+    fun setSortOption(option: SortOption) {
+        viewModelScope.launch { preferences.setSortOption(option) }
+    }
+
+    fun setReverseOrder(reverse: Boolean) {
+        viewModelScope.launch { preferences.setReverseOrder(reverse) }
+    }
+
+    fun setShowFormatBadge(show: Boolean) {
+        viewModelScope.launch { preferences.setShowFormatBadge(show) }
+    }
+
+    fun setThumbnailStyle(style: ThumbnailStyle) {
+        viewModelScope.launch { preferences.setThumbnailStyle(style) }
+    }
+
+    fun setHideShortClips(hide: Boolean) {
+        viewModelScope.launch { preferences.setHideShortClips(hide) }
+    }
+
+    fun setAutoFloatingBubble(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAutoFloatingBubble(enabled) }
+    }
+
+    fun navigateLibraryCategories() {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = "Biblioteca",
+            viewMode = LibraryViewMode.CATEGORIES,
+        )
+    }
+
+    fun openLibraryMode(mode: LibraryViewMode, title: String) {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = title,
+            viewMode = mode,
+        )
+    }
+
+    fun openAllSongs() {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = "Todas las canciones",
+            viewMode = LibraryViewMode.SONGS,
+        )
+    }
+
+    fun openFolderFilter(folder: AudioFolder) {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = folder.name,
+            subtitle = folder.path,
+            viewMode = LibraryViewMode.SONGS,
+            activeFilterFolderPath = folder.path,
+        )
+    }
+
+    fun openAlbumFilter(album: String) {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = album,
+            viewMode = LibraryViewMode.SONGS,
+            activeFilterAlbum = album,
+        )
+    }
+
+    fun openArtistFilter(artist: String) {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = artist,
+            viewMode = LibraryViewMode.SONGS,
+            activeFilterArtist = artist,
+        )
+    }
+
+    fun openFormatFilter(format: String) {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = "Formato ${format.uppercase()}",
+            viewMode = LibraryViewMode.SONGS,
+            activeFilterFormat = format,
+        )
+    }
+
+    fun openRatedSongs() {
+        clearSelection()
+        _libraryHeader.value = LibraryHeaderState(
+            title = "Mejor puntuadas",
+            viewMode = LibraryViewMode.SONGS,
+            activeFilterRatedOnly = true,
+        )
+    }
+
+    fun openPlaylist(playlist: PlaylistSummary) {
+        clearSelection()
+        _selectedTab.value = NavTab.LIBRARY
+        _libraryHeader.value = LibraryHeaderState(
+            title = playlist.name,
+            viewMode = LibraryViewMode.SONGS,
+            activePlaylistId = playlist.id,
+        )
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun setSearchFormatFilter(format: String?) {
+        _searchFormatFilter.value = if (_searchFormatFilter.value == format) null else format
+    }
+
+    fun playTrackFromList(tracks: List<AudioTrack>, track: AudioTrack) {
+        val index = tracks.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        playbackController.playQueue(tracks, index, shuffle = false)
+    }
+
+    fun playShuffled(tracks: List<AudioTrack>) {
+        if (tracks.isEmpty()) return
+        playbackController.playQueue(tracks, 0, shuffle = true)
+    }
+
+    fun setTrackRating(trackId: String, rating: Int) {
+        viewModelScope.launch {
+            repository.setTrackRating(trackId, rating)
+        }
+    }
+
+    fun resetListeningStats() {
+        viewModelScope.launch {
+            repository.resetListeningStats()
+            playbackController.resetSessionCounter()
+            _messages.tryEmit("Contador de tiempo reiniciado")
+        }
+    }
+
+    fun toggleSelectionMode(active: Boolean) {
+        _isSelectionMode.value = active
+        if (!active) _selectedTrackIds.value = emptySet()
+    }
+
+    fun toggleTrackSelected(trackId: String) {
+        _selectedTrackIds.update { set ->
+            if (trackId in set) set - trackId else set + trackId
+        }
+    }
+
+    fun selectAllVisible() {
+        _selectedTrackIds.value = visibleLibraryTracks.value.map { it.id }.toSet()
+    }
+
+    fun clearSelection() {
+        _isSelectionMode.value = false
+        _selectedTrackIds.value = emptySet()
+    }
+
+    fun enqueueSelectedTracks() {
+        val selected = _selectedTrackIds.value
+        val tracks = visibleLibraryTracks.value.filter { it.id in selected }
+        if (tracks.isNotEmpty()) {
+            playbackController.addTracksToQueue(tracks)
+            _messages.tryEmit("${tracks.size} canciones añadidas a la cola")
+        }
+        clearSelection()
+    }
+
+    fun createPlaylist(name: String, trackIds: List<String> = emptyList()) {
+        viewModelScope.launch {
+            repository.createPlaylist(name, trackIds)
+            _messages.tryEmit("Lista \"$name\" creada")
+            updateDialogs { it.copy(showCreatePlaylistDialog = false) }
+        }
+    }
+
+    fun addTracksToPlaylist(playlistId: Long, trackIds: List<String>) {
+        viewModelScope.launch {
+            repository.addTracksToPlaylist(playlistId, trackIds)
+            _messages.tryEmit("Canciones añadidas a la lista")
+            updateDialogs { it.copy(showAddToPlaylistSheet = null) }
+            clearSelection()
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            repository.deletePlaylist(playlistId)
+            _messages.tryEmit("Lista eliminada")
+        }
+    }
+
+    fun updateDialogs(transform: (DialogsState) -> DialogsState) {
+        _dialogs.update(transform)
+    }
+
+    fun handleBackPressed(): Boolean {
+        val d = _dialogs.value
+        if (d.showContextMenu || d.showListOptionsSheet || d.showDisplaySettings ||
+            d.showFolderPicker || d.showSleepTimerSheet || d.showCreatePlaylistDialog ||
+            d.showAddToPlaylistSheet != null
+        ) {
+            _dialogs.value = DialogsState()
+            return true
+        }
+        if (playbackState.value.isNowPlayingOpen) {
+            playbackController.setNowPlayingOpen(false)
+            return true
+        }
+        if (_isSelectionMode.value) {
+            clearSelection()
+            return true
+        }
+        val header = _libraryHeader.value
+        if (_selectedTab.value == NavTab.LIBRARY) {
+            if (header.activeFilterFolderPath != null || header.activeFilterAlbum != null ||
+                header.activeFilterArtist != null || header.activeFilterFormat != null ||
+                header.activeFilterRatedOnly || header.activePlaylistId != null ||
+                header.viewMode != LibraryViewMode.SONGS
+            ) {
+                if (header.viewMode == LibraryViewMode.CATEGORIES) {
+                    openAllSongs()
+                } else {
+                    navigateLibraryCategories()
+                }
+                return true
+            }
+        } else {
+            _selectedTab.value = NavTab.LIBRARY
+            return true
+        }
+        return false
+    }
+
+    class Factory(
+        private val repository: SonoraRepository,
+        private val preferences: PreferencesRepository,
+        private val playbackController: PlaybackController,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return MainViewModel(repository, preferences, playbackController) as T
+        }
+    }
+}

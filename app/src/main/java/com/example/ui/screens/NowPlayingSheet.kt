@@ -1,0 +1,449 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.BubbleChart
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.ListeningStatsSummary
+import com.example.data.PlaybackUiState
+import com.example.data.RepeatModeState
+import com.example.data.ThumbnailStyle
+import com.example.ui.components.AlbumArtThumbnail
+import com.example.ui.components.formatDurationMs
+import com.example.ui.components.formatListeningHuman
+import com.example.ui.theme.SonoraAmberStar
+import com.example.ui.theme.SonoraBgForestTop
+import com.example.ui.theme.SonoraBgObsidian
+import com.example.ui.theme.SonoraIndigoBadge
+import com.example.ui.theme.SonoraMintAccent
+import com.example.ui.theme.SonoraSurfacePill
+import com.example.ui.theme.SonoraSurfacePillBorder
+import com.example.ui.theme.SonoraTextMuted
+import com.example.ui.theme.SonoraTextPrimary
+import com.example.ui.theme.SonoraTextSecondary
+
+@Composable
+fun NowPlayingScreen(
+    playback: PlaybackUiState,
+    stats: ListeningStatsSummary,
+    onClose: () -> Unit,
+    onMinimizeBubble: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenStats: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onPrevious: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onSetRating: (String, Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val track = playback.currentTrack ?: return
+    val duration = playback.durationMs.coerceAtLeast(1L)
+    val progress = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(SonoraBgForestTop, Color(0xFF141D26), SonoraBgObsidian),
+                ),
+            )
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Top bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(onClick = onClose, modifier = Modifier.testTag("now_playing_close")) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.cd_close_player),
+                        tint = SonoraTextPrimary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "REPRODUCIENDO DESDE",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SonoraTextMuted,
+                    )
+                    Text(
+                        text = track.folderName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SonoraMintAccent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                IconButton(
+                    onClick = onMinimizeBubble,
+                    modifier = Modifier.testTag("now_playing_bubble_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BubbleChart,
+                        contentDescription = stringResource(R.string.cd_minimize_bubble),
+                        tint = SonoraMintAccent,
+                        modifier = Modifier.size(26.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(0.6f))
+
+            // Hero Album Art
+            Box(
+                modifier = Modifier
+                    .size(276.dp)
+                    .shadow(28.dp, RoundedCornerShape(34.dp), ambientColor = SonoraIndigoBadge, spotColor = SonoraMintAccent),
+                contentAlignment = Alignment.Center,
+            ) {
+                AlbumArtThumbnail(
+                    track = track,
+                    style = ThumbnailStyle.SQUARE,
+                    width = 276.dp,
+                    height = 276.dp,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(34.dp)),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Subtle audio format & metadata pill
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SonoraSurfacePill.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+            ) {
+                val yr = if (track.year > 0) " • ${track.year}" else ""
+                Text(
+                    text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SonoraTextSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+
+            // Track Title & Artist
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = SonoraTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "${track.artist} — ${track.album}",
+                style = MaterialTheme.typography.bodyLarge,
+                color = SonoraTextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 5-Star Rating Row (powers "Por puntuación" sorting!)
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                for (star in 1..5) {
+                    val filled = star <= track.rating
+                    IconButton(
+                        onClick = { onSetRating(track.id, if (track.rating == star) 0 else star) },
+                    ) {
+                        Icon(
+                            imageVector = if (filled) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                            contentDescription = "Puntuar $star estrellas",
+                            tint = if (filled) SonoraAmberStar else SonoraTextMuted,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(0.5f))
+
+            // Animated Ambient Waveform Bar
+            NowPlayingWaveStrip(isPlaying = playback.isPlaying)
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Seekbar
+            Slider(
+                value = progress,
+                onValueChange = { onSeekTo((it * duration).toLong()) },
+                colors = SliderDefaults.colors(
+                    thumbColor = SonoraMintAccent,
+                    activeTrackColor = SonoraMintAccent,
+                    inactiveTrackColor = SonoraSurfacePill,
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("now_playing_slider"),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = formatDurationMs(playback.positionMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SonoraTextSecondary,
+                )
+                Text(
+                    text = formatDurationMs(playback.durationMs),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SonoraTextSecondary,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Main Transport Controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly,
+            ) {
+                IconButton(onClick = onToggleShuffle) {
+                    Icon(
+                        imageVector = Icons.Rounded.Shuffle,
+                        contentDescription = stringResource(R.string.cd_shuffle),
+                        tint = if (playback.shuffleEnabled) SonoraMintAccent else SonoraTextMuted,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+
+                IconButton(onClick = onPrevious, modifier = Modifier.size(56.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipPrevious,
+                        contentDescription = stringResource(R.string.cd_prev_track),
+                        tint = SonoraTextPrimary,
+                        modifier = Modifier.size(38.dp),
+                    )
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .size(74.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onTogglePlayPause)
+                        .testTag("now_playing_play_pause"),
+                    color = SonoraMintAccent,
+                    shape = CircleShape,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_play_pause),
+                            tint = Color(0xFF0A140F),
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                }
+
+                IconButton(onClick = onNext, modifier = Modifier.size(56.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.SkipNext,
+                        contentDescription = stringResource(R.string.cd_next_track),
+                        tint = SonoraTextPrimary,
+                        modifier = Modifier.size(38.dp),
+                    )
+                }
+
+                IconButton(onClick = onCycleRepeat) {
+                    Icon(
+                        imageVector = if (playback.repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = stringResource(R.string.cd_repeat),
+                        tint = if (playback.repeatMode != RepeatModeState.OFF) SonoraMintAccent else SonoraTextMuted,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            // Quick Feature Pills: Sleep Timer & Listening Time Counter
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenSleepTimer),
+                    color = if (playback.sleepTimer.isActive) SonoraIndigoBadge.copy(alpha = 0.28f) else SonoraSurfacePill.copy(alpha = 0.55f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (playback.sleepTimer.isActive) SonoraIndigoBadge else SonoraSurfacePillBorder.copy(alpha = 0.5f),
+                    ),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Bedtime,
+                            contentDescription = null,
+                            tint = if (playback.sleepTimer.isActive) SonoraMintAccent else SonoraTextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (playback.sleepTimer.isActive) {
+                                if (playback.sleepTimer.stopAtEndOfTrack) "Fin de pista"
+                                else formatDurationMs(playback.sleepTimer.remainingMs)
+                            } else "Temporizador",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SonoraTextPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(onClick = onOpenStats),
+                    color = SonoraSurfacePill.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Schedule,
+                            contentDescription = null,
+                            tint = SonoraMintAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = formatListeningHuman(stats.todayMs),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = SonoraTextPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+@Composable
+private fun NowPlayingWaveStrip(isPlaying: Boolean) {
+    val infinite = rememberInfiniteTransition(label = "wave")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+        label = "p",
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(22.dp)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val count = 24
+        for (i in 0 until count) {
+            val base = ((i * 37) % 100) / 100f
+            val animated = if (isPlaying) {
+                val shift = ((i % 4) * 0.25f + phase) % 1f
+                0.2f + 0.8f * kotlin.math.abs(shift - 0.5f) * 2f * (0.4f + base * 0.6f)
+            } else {
+                0.2f + base * 0.25f
+            }
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height((18f * animated).dp.coerceAtLeast(3.dp))
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (isPlaying) SonoraMintAccent.copy(alpha = 0.65f) else SonoraSurfacePill),
+            )
+        }
+    }
+}

@@ -1,0 +1,676 @@
+package com.example
+
+import android.Manifest
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.util.Rational
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.NavTab
+import com.example.playback.FloatingBubbleService
+import com.example.ui.MainViewModel
+import com.example.ui.components.DisplaySettingsDialog
+import com.example.ui.components.FloatingBubbleOverlay
+import com.example.ui.components.FolderPickerSheet
+import com.example.ui.components.ListOptionsBottomSheet
+import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.SonoraBottomNavBar
+import com.example.ui.components.SonoraContextMenuDialog
+import com.example.ui.screens.AddToPlaylistBottomSheet
+import com.example.ui.screens.ControlStudioScreen
+import com.example.ui.screens.CreatePlaylistDialog
+import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.NowPlayingScreen
+import com.example.ui.screens.PipPlayerContent
+import com.example.ui.screens.QueuePlaylistsScreen
+import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SleepTimerBottomSheet
+import com.example.ui.theme.SonoraBgForestMid
+import com.example.ui.theme.SonoraBgForestTop
+import com.example.ui.theme.SonoraBgObsidian
+import com.example.ui.theme.SonoraTheme
+import kotlinx.coroutines.flow.collectLatest
+
+class MainActivity : ComponentActivity() {
+
+    private val sonoraApp: SonoraApp
+        get() = application as SonoraApp
+
+    private val viewModel: MainViewModel by viewModels {
+        MainViewModel.Factory(
+            repository = sonoraApp.repository,
+            preferences = sonoraApp.preferences,
+            playbackController = sonoraApp.playbackController,
+        )
+    }
+
+    private val inPipMode = mutableStateOf(false)
+    private val hasOverlayPermissionState = mutableStateOf(false)
+
+    private val pipActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_PLAY_PAUSE -> {
+                    sonoraApp.playbackController.togglePlayPause()
+                    updatePipParams()
+                }
+                ACTION_PIP_NEXT -> sonoraApp.playbackController.skipNext()
+                ACTION_PIP_PREV -> sonoraApp.playbackController.skipPrevious()
+            }
+        }
+    }
+
+    private val overlaySettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
+
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_NEXT)
+            addAction(ACTION_PIP_PREV)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            pipActionReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        setContent {
+            SonoraTheme {
+                val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+                val isPip by inPipMode
+                val hasOverlay by hasOverlayPermissionState
+
+                LaunchedEffect(playback.isPlaying, playback.currentTrack?.id) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        updatePipParams()
+                    }
+                }
+
+                if (isPip) {
+                    PipPlayerContent(playback = playback)
+                } else {
+                    SonoraMainRoot(
+                        viewModel = viewModel,
+                        hasOverlayPermission = hasOverlay,
+                        onRequestOverlayPermission = { openOverlayPermissionSettings() },
+                        onLaunchSystemBubbleNow = {
+                            if (FloatingBubbleService.canDrawOverlays(this)) {
+                                FloatingBubbleService.show(this)
+                                moveTaskToBack(true)
+                            } else {
+                                openOverlayPermissionSettings()
+                            }
+                        },
+                        onPinLauncherShortcut = { title -> requestPinShortcut(title) },
+                    )
+                }
+            }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
+        // Hide external bubble once user is back inside the app
+        FloatingBubbleService.hide(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val autoBubble = viewModel.userPreferences.value.autoFloatingBubbleOnExit
+        val isPlaying = viewModel.playbackState.value.isPlaying
+        val hasTrack = viewModel.playbackState.value.currentTrack != null
+        val isPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
+
+        if (autoBubble && hasTrack && isPlaying && !isPip && !isChangingConfigurations &&
+            FloatingBubbleService.canDrawOverlays(this)
+        ) {
+            FloatingBubbleService.show(this)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val autoBubble = viewModel.userPreferences.value.autoFloatingBubbleOnExit
+        val hasTrack = viewModel.playbackState.value.currentTrack != null
+        val isPlaying = viewModel.playbackState.value.isPlaying
+
+        if (autoBubble && hasTrack && isPlaying) {
+            if (FloatingBubbleService.canDrawOverlays(this)) {
+                // System floating bubble will launch in onStop()
+                FloatingBubbleService.show(this)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // Graceful zero-permission floating PiP fallback when overlay isn't granted yet
+                runCatching { enterPictureInPictureMode(buildPipParams()) }
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        inPipMode.value = isInPictureInPictureMode
+    }
+
+    private fun buildPipParams(): PictureInPictureParams {
+        val isPlaying = viewModel.playbackState.value.isPlaying
+        val prevAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+                getString(R.string.pip_action_prev),
+                getString(R.string.pip_action_prev),
+                PendingIntent.getBroadcast(
+                    this,
+                    1,
+                    Intent(ACTION_PIP_PREV).setPackage(packageName),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+        } else null
+        val playPauseAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            RemoteAction(
+                Icon.createWithResource(
+                    this,
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                ),
+                getString(if (isPlaying) R.string.pip_action_pause else R.string.pip_action_play),
+                getString(if (isPlaying) R.string.pip_action_pause else R.string.pip_action_play),
+                PendingIntent.getBroadcast(
+                    this,
+                    2,
+                    Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+        } else null
+        val nextAction = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            RemoteAction(
+                Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                getString(R.string.pip_action_next),
+                getString(R.string.pip_action_next),
+                PendingIntent.getBroadcast(
+                    this,
+                    3,
+                    Intent(ACTION_PIP_NEXT).setPackage(packageName),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+        } else null
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+        if (prevAction != null && playPauseAction != null && nextAction != null) {
+            builder.setActions(listOf(prevAction, playPauseAction, nextAction))
+        }
+        return builder.build()
+    }
+
+    private fun updatePipParams() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching { setPictureInPictureParams(buildPipParams()) }
+        }
+    }
+
+    private fun openOverlayPermissionSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName"),
+            )
+            runCatching { overlaySettingsLauncher.launch(intent) }
+        }
+    }
+
+    private fun requestPinShortcut(title: String): Boolean {
+        return if (ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
+            val shortcut = ShortcutInfoCompat.Builder(this, "sonora_${title.hashCode()}")
+                .setShortLabel(title.take(18))
+                .setLongLabel(title)
+                .setIcon(IconCompat.createWithResource(this, R.mipmap.ic_launcher))
+                .setIntent(
+                    Intent(this, MainActivity::class.java).apply {
+                        action = Intent.ACTION_VIEW
+                    },
+                )
+                .build()
+            ShortcutManagerCompat.requestPinShortcut(this, shortcut, null)
+            true
+        } else {
+            false
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipActionReceiver) }
+        super.onDestroy()
+    }
+
+    companion object {
+        const val ACTION_PIP_PLAY_PAUSE = "com.example.ACTION_PIP_PLAY_PAUSE"
+        const val ACTION_PIP_NEXT = "com.example.ACTION_PIP_NEXT"
+        const val ACTION_PIP_PREV = "com.example.ACTION_PIP_PREV"
+    }
+}
+
+@Composable
+private fun SonoraMainRoot(
+    viewModel: MainViewModel,
+    hasOverlayPermission: Boolean,
+    onRequestOverlayPermission: () -> Unit,
+    onLaunchSystemBubbleNow: () -> Unit,
+    onPinLauncherShortcut: (String) -> Boolean,
+) {
+    val context = LocalContext.current
+    val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
+    val header by viewModel.libraryHeader.collectAsStateWithLifecycle()
+    val visibleTracks by viewModel.visibleLibraryTracks.collectAsStateWithLifecycle()
+    val allRawTracks by viewModel.allRawTracks.collectAsStateWithLifecycle()
+    val folders by viewModel.folders.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
+    val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+    val stats by viewModel.listeningStats.collectAsStateWithLifecycle()
+    val equalizer by viewModel.equalizerState.collectAsStateWithLifecycle()
+    val dialogs by viewModel.dialogs.collectAsStateWithLifecycle()
+    val hasPermission by viewModel.hasPermission.collectAsStateWithLifecycle()
+    val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
+    val selectedTrackIds by viewModel.selectedTrackIds.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchFormat by viewModel.searchFormatFilter.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    var requestedInitialPerm by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.messages.collectLatest { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        val audioPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        viewModel.onPermissionResult(result[audioPerm] == true)
+    }
+
+    val launchAudioPermission: () -> Unit = {
+        val perms = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.READ_MEDIA_AUDIO)
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                add(Manifest.permission.READ_EXTERNAL_STORAGE)
+            }
+        }.toTypedArray()
+        audioPermissionLauncher.launch(perms)
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasPermission && !requestedInitialPerm) {
+            requestedInitialPerm = true
+            launchAudioPermission()
+        }
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        uri?.let { viewModel.addSafFolder(it) }
+    }
+
+    val importAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris: List<Uri> ->
+        viewModel.importAudioFiles(uris)
+    }
+
+    BackHandler(enabled = true) {
+        val handled = viewModel.handleBackPressed()
+        if (!handled && context is ComponentActivity) {
+            context.moveTaskToBack(true)
+        }
+    }
+
+    val availableFormats = remember(allRawTracks) {
+        allRawTracks.map { it.format.uppercase() }.distinct().sorted()
+    }
+
+    // Atmospheric background gradient matching screenshots (forest-green top fading into obsidian)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to SonoraBgForestTop,
+                        0.32f to SonoraBgForestMid,
+                        0.72f to SonoraBgObsidian,
+                        1.0f to SonoraBgObsidian,
+                    ),
+                ),
+            ),
+    ) {
+        Scaffold(
+            containerColor = Color.Transparent,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .windowInsetsPadding(WindowInsets.statusBars),
+            ) {
+                when (selectedTab) {
+                    NavTab.LIBRARY -> {
+                        LibraryScreen(
+                            header = header,
+                            tracks = visibleTracks,
+                            allRawTracks = allRawTracks,
+                            folders = folders,
+                            displayOptions = prefs.displayOptions,
+                            playback = playback,
+                            hasPermission = hasPermission,
+                            isSelectionMode = isSelectionMode,
+                            selectedTrackIds = selectedTrackIds,
+                            onBackToCategories = { viewModel.navigateLibraryCategories() },
+                            onOpenMode = { mode, title -> viewModel.openLibraryMode(mode, title) },
+                            onOpenAllSongs = { viewModel.openAllSongs() },
+                            onOpenFolder = { viewModel.openFolderFilter(it) },
+                            onOpenAlbum = { viewModel.openAlbumFilter(it) },
+                            onOpenArtist = { viewModel.openArtistFilter(it) },
+                            onOpenFormat = { viewModel.openFormatFilter(it) },
+                            onOpenRated = { viewModel.openRatedSongs() },
+                            onTrackClick = { track ->
+                                if (isSelectionMode) {
+                                    viewModel.toggleTrackSelected(track.id)
+                                } else {
+                                    viewModel.playTrackFromList(visibleTracks, track)
+                                }
+                            },
+                            onShufflePlay = { viewModel.playShuffled(visibleTracks) },
+                            onPlayAll = {
+                                if (visibleTracks.isNotEmpty()) {
+                                    viewModel.playTrackFromList(visibleTracks, visibleTracks.first())
+                                }
+                            },
+                            onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
+                            onToggleSelectionMode = { viewModel.toggleSelectionMode(it) },
+                            onSelectAll = { viewModel.selectAllVisible() },
+                            onEnqueueSelected = { viewModel.enqueueSelectedTracks() },
+                            onAddSelectedToPlaylist = {
+                                val ids = selectedTrackIds.toList()
+                                if (ids.isNotEmpty()) {
+                                    viewModel.updateDialogs { it.copy(showAddToPlaylistSheet = ids) }
+                                }
+                            },
+                            onOpenContextMenu = { viewModel.updateDialogs { it.copy(showContextMenu = true) } },
+                            onRequestPermission = launchAudioPermission,
+                            onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
+                            onCreateDemoTracks = { viewModel.createDemoTracks() },
+                        )
+                    }
+
+                    NavTab.CONTROL -> {
+                        ControlStudioScreen(
+                            stats = stats,
+                            allTracks = allRawTracks,
+                            playback = playback,
+                            equalizer = equalizer,
+                            autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
+                            hasOverlayPermission = hasOverlayPermission,
+                            onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
+                            onRequestOverlayPermission = onRequestOverlayPermission,
+                            onLaunchSystemBubbleNow = onLaunchSystemBubbleNow,
+                            onMinimizeInAppBubble = {
+                                viewModel.playbackController.setInAppBubbleVisible(true)
+                            },
+                            onStartSleepTimer = { viewModel.playbackController.startSleepTimerMinutes(it) },
+                            onSleepEndOfTrack = { viewModel.playbackController.setSleepTimerEndOfTrack() },
+                            onCancelSleepTimer = { viewModel.playbackController.cancelSleepTimer() },
+                            onToggleSleepFadeOut = { viewModel.playbackController.setSleepFadeOut(it) },
+                            onResetStats = { viewModel.resetListeningStats() },
+                            onToggleEq = { viewModel.playbackController.setEqualizerEnabled(it) },
+                            onSetEqBand = { idx, level -> viewModel.playbackController.setEqualizerBandLevel(idx, level) },
+                            onSelectEqPreset = { viewModel.playbackController.applyEqualizerPreset(it) },
+                        )
+                    }
+
+                    NavTab.SEARCH -> {
+                        SearchScreen(
+                            query = searchQuery,
+                            formatFilter = searchFormat,
+                            availableFormats = availableFormats,
+                            results = searchResults,
+                            displayOptions = prefs.displayOptions,
+                            playback = playback,
+                            onQueryChange = { viewModel.updateSearchQuery(it) },
+                            onSelectFormat = { viewModel.setSearchFormatFilter(it) },
+                            onTrackClick = { track ->
+                                viewModel.playTrackFromList(searchResults, track)
+                            },
+                        )
+                    }
+
+                    NavTab.QUEUE -> {
+                        QueuePlaylistsScreen(
+                            playback = playback,
+                            playlists = playlists,
+                            displayOptions = prefs.displayOptions,
+                            onPlayQueueIndex = { viewModel.playbackController.playTrackAtQueueIndex(it) },
+                            onRemoveFromQueue = { viewModel.playbackController.removeTrackFromQueue(it) },
+                            onClearQueue = { viewModel.playbackController.clearQueue() },
+                            onCreatePlaylist = { viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = true) } },
+                            onOpenPlaylist = { viewModel.openPlaylist(it) },
+                            onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                        )
+                    }
+                }
+
+                // Bottom docked mini-player + 4-tab navigation bar
+                Column(
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    if (playback.currentTrack != null && !playback.isInAppBubbleVisible) {
+                        MiniPlayerBar(
+                            playback = playback,
+                            onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
+                            onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                            onSkipNext = { viewModel.playbackController.skipNext() },
+                            onSkipPrevious = { viewModel.playbackController.skipPrevious() },
+                            modifier = Modifier.padding(bottom = 2.dp),
+                        )
+                    }
+                    SonoraBottomNavBar(
+                        selectedTab = selectedTab,
+                        onSelectTab = { viewModel.selectTab(it) },
+                    )
+                }
+
+                // In-app draggable floating bubble preview/mode
+                FloatingBubbleOverlay(
+                    playback = playback,
+                    onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
+                    onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                    onDismiss = { viewModel.playbackController.setInAppBubbleVisible(false) },
+                )
+            }
+        }
+
+        // Full-screen atmospheric Now Playing sheet
+        AnimatedVisibility(
+            visible = playback.isNowPlayingOpen && playback.currentTrack != null,
+            enter = slideInVertically(initialOffsetY = { it }),
+            exit = slideOutVertically(targetOffsetY = { it }),
+        ) {
+            NowPlayingScreen(
+                playback = playback,
+                stats = stats,
+                onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
+                onMinimizeBubble = {
+                    if (hasOverlayPermission) {
+                        onLaunchSystemBubbleNow()
+                    } else {
+                        viewModel.playbackController.setInAppBubbleVisible(true)
+                    }
+                },
+                onOpenSleepTimer = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) } },
+                onOpenStats = {
+                    viewModel.playbackController.setNowPlayingOpen(false)
+                    viewModel.selectTab(NavTab.CONTROL)
+                },
+                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                onNext = { viewModel.playbackController.skipNext() },
+                onPrevious = { viewModel.playbackController.skipPrevious() },
+                onSeekTo = { viewModel.playbackController.seekTo(it) },
+                onToggleShuffle = { viewModel.playbackController.toggleShuffle() },
+                onCycleRepeat = { viewModel.playbackController.cycleRepeatMode() },
+                onSetRating = { id, r -> viewModel.setTrackRating(id, r) },
+            )
+        }
+
+        // Dialogs & Bottom Sheets
+        if (dialogs.showContextMenu) {
+            SonoraContextMenuDialog(
+                title = header.title,
+                onDismiss = { viewModel.updateDialogs { it.copy(showContextMenu = false) } },
+                onSelectFolders = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
+                onRescan = { viewModel.rescanLibrary() },
+                onAddShortcut = {
+                    val ok = onPinLauncherShortcut(header.title)
+                    if (!ok) viewModel.updateDialogs { it.copy(showContextMenu = false) }
+                },
+                onListOptions = { viewModel.updateDialogs { it.copy(showListOptionsSheet = true) } },
+                onSleepTimer = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) } },
+                onListeningStats = { viewModel.selectTab(NavTab.CONTROL) },
+            )
+        }
+
+        if (dialogs.showListOptionsSheet) {
+            ListOptionsBottomSheet(
+                listTitle = header.title,
+                options = prefs.displayOptions,
+                onSelectSort = { viewModel.setSortOption(it) },
+                onToggleReverse = { viewModel.setReverseOrder(it) },
+                onOpenDisplaySettings = { viewModel.updateDialogs { it.copy(showDisplaySettings = true) } },
+                onDismiss = { viewModel.updateDialogs { it.copy(showListOptionsSheet = false) } },
+            )
+        }
+
+        if (dialogs.showDisplaySettings) {
+            DisplaySettingsDialog(
+                options = prefs.displayOptions,
+                onSetShowFormat = { viewModel.setShowFormatBadge(it) },
+                onSetThumbStyle = { viewModel.setThumbnailStyle(it) },
+                onSetHideShort = { viewModel.setHideShortClips(it) },
+                onDismiss = { viewModel.updateDialogs { it.copy(showDisplaySettings = false) } },
+            )
+        }
+
+        if (dialogs.showFolderPicker) {
+            FolderPickerSheet(
+                folders = folders,
+                onToggleFolder = { path, enabled -> viewModel.toggleFolderEnabled(path, enabled) },
+                onAddSafFolder = { safFolderLauncher.launch(null) },
+                onRemoveSafFolder = { viewModel.removeSafFolder(it) },
+                onImportAudioFiles = { importAudioLauncher.launch(arrayOf("audio/*")) },
+                onCreateDemoTracks = { viewModel.createDemoTracks() },
+                onDismiss = { viewModel.updateDialogs { it.copy(showFolderPicker = false) } },
+            )
+        }
+
+        if (dialogs.showSleepTimerSheet) {
+            SleepTimerBottomSheet(
+                state = playback.sleepTimer,
+                onStartMinutes = { viewModel.playbackController.startSleepTimerMinutes(it) },
+                onEndOfTrack = { viewModel.playbackController.setSleepTimerEndOfTrack() },
+                onToggleFadeOut = { viewModel.playbackController.setSleepFadeOut(it) },
+                onCancel = { viewModel.playbackController.cancelSleepTimer() },
+                onDismiss = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = false) } },
+            )
+        }
+
+        if (dialogs.showCreatePlaylistDialog) {
+            CreatePlaylistDialog(
+                onConfirm = { name -> viewModel.createPlaylist(name, dialogs.showAddToPlaylistSheet ?: emptyList()) },
+                onDismiss = { viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = false) } },
+            )
+        }
+
+        dialogs.showAddToPlaylistSheet?.let { trackIds ->
+            AddToPlaylistBottomSheet(
+                playlists = playlists,
+                trackCount = trackIds.size,
+                onSelectPlaylist = { plId -> viewModel.addTracksToPlaylist(plId, trackIds) },
+                onCreateNew = {
+                    viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = true) }
+                },
+                onDismiss = { viewModel.updateDialogs { it.copy(showAddToPlaylistSheet = null) } },
+            )
+        }
+    }
+}

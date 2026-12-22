@@ -1,0 +1,548 @@
+package com.example.playback
+
+import android.content.ComponentName
+import android.content.Context
+import android.media.audiofx.Equalizer
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.example.data.AudioTrack
+import com.example.data.EqualizerBandUi
+import com.example.data.EqualizerState
+import com.example.data.PlaybackUiState
+import com.example.data.PreferencesRepository
+import com.example.data.RepeatModeState
+import com.example.data.SleepTimerState
+import com.example.data.SonoraRepository
+import com.example.data.SortOption
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class PlaybackController(
+    private val context: Context,
+    private val repository: SonoraRepository,
+    private val preferences: PreferencesRepository,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var tickerJob: Job? = null
+    private var sleepTimerJob: Job? = null
+    private var equalizer: Equalizer? = null
+
+    private val _playbackState = MutableStateFlow(PlaybackUiState())
+    val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
+
+    private val _sessionListenedMs = MutableStateFlow(0L)
+    val sessionListenedMs: StateFlow<Long> = _sessionListenedMs.asStateFlow()
+
+    private val _equalizerState = MutableStateFlow(EqualizerState())
+    val equalizerState: StateFlow<EqualizerState> = _equalizerState.asStateFlow()
+
+    private var lastAccumulatedTickMs = 0L
+    private var pendingPersistMs = 0L
+    private var lastRecordedTrackId: String? = null
+    private var currentQueue: List<AudioTrack> = emptyList()
+    private var currentSortOption: SortOption = SortOption.DATE_MODIFIED
+
+    init {
+        scope.launch {
+            preferences.userPreferences.collect { prefs ->
+                currentSortOption = prefs.displayOptions.sortOption
+                _playbackState.update { state ->
+                    state.copy(sleepTimer = state.sleepTimer.copy(fadeOutEnabled = prefs.sleepFadeOut))
+                }
+            }
+        }
+        connect()
+    }
+
+    fun connect() {
+        if (controllerFuture != null) return
+        val token = SessionToken(context, ComponentName(context, SonoraMediaService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener(
+            {
+                runCatching {
+                    val controller = future.get()
+                    mediaController = controller
+                    controller.addListener(playerListener)
+                    syncFromController()
+                    startTicker()
+                }
+            },
+            ContextCompat.getMainExecutor(context),
+        )
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying) {
+                lastAccumulatedTickMs = System.currentTimeMillis()
+                attachEqualizerIfPossible()
+            } else {
+                flushListeningTime()
+            }
+            syncFromController()
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val sleep = _playbackState.value.sleepTimer
+            if (sleep.isActive && sleep.stopAtEndOfTrack && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                cancelSleepTimer()
+                mediaController?.pause()
+                mediaController?.volume = 1f
+            }
+            syncFromController()
+            val currentTrack = _playbackState.value.currentTrack
+            if (currentTrack != null && currentTrack.id != lastRecordedTrackId) {
+                lastRecordedTrackId = currentTrack.id
+                val shouldUpdateLastPlayed = currentSortOption != SortOption.LAST_PLAYED
+                scope.launch {
+                    repository.recordTrackStarted(currentTrack.id, shouldUpdateLastPlayed)
+                }
+            }
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            syncFromController()
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _playbackState.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            val mapped = when (repeatMode) {
+                Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
+                Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
+                else -> RepeatModeState.OFF
+            }
+            _playbackState.update { it.copy(repeatMode = mapped) }
+        }
+    }
+
+    private fun startTicker() {
+        tickerJob?.cancel()
+        tickerJob = scope.launch {
+            while (true) {
+                val controller = mediaController
+                if (controller != null) {
+                    val isPlaying = controller.isPlaying
+                    val pos = controller.currentPosition.coerceAtLeast(0L)
+                    val dur = controller.duration.takeIf { it > 0L }
+                        ?: _playbackState.value.currentTrack?.durationMs
+                        ?: 0L
+
+                    _playbackState.update { state ->
+                        state.copy(
+                            isPlaying = isPlaying,
+                            positionMs = pos,
+                            durationMs = dur,
+                        )
+                    }
+
+                    if (isPlaying) {
+                        val now = System.currentTimeMillis()
+                        if (lastAccumulatedTickMs > 0L) {
+                            val delta = (now - lastAccumulatedTickMs).coerceIn(0L, 2000L)
+                            _sessionListenedMs.update { it + delta }
+                            pendingPersistMs += delta
+                            if (pendingPersistMs >= 4000L) {
+                                flushListeningTime()
+                            }
+                        }
+                        lastAccumulatedTickMs = now
+                    } else {
+                        lastAccumulatedTickMs = 0L
+                    }
+                }
+                delay(500L)
+            }
+        }
+    }
+
+    private fun flushListeningTime() {
+        val delta = pendingPersistMs
+        val trackId = _playbackState.value.currentTrack?.id ?: return
+        if (delta <= 0L) return
+        pendingPersistMs = 0L
+        scope.launch {
+            repository.addListeningDuration(trackId, delta)
+        }
+    }
+
+    private fun syncFromController() {
+        val controller = mediaController ?: return
+        val index = controller.currentMediaItemIndex
+        val activeId = controller.currentMediaItem?.mediaId
+        val track = currentQueue.firstOrNull { it.id == activeId }
+            ?: currentQueue.getOrNull(index)
+        val dur = controller.duration.takeIf { it > 0L } ?: track?.durationMs ?: 0L
+        val repeat = when (controller.repeatMode) {
+            Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
+            Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
+            else -> RepeatModeState.OFF
+        }
+        _playbackState.update { state ->
+            state.copy(
+                currentTrack = track,
+                queue = currentQueue,
+                currentIndex = index,
+                isPlaying = controller.isPlaying,
+                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                durationMs = dur,
+                shuffleEnabled = controller.shuffleModeEnabled,
+                repeatMode = repeat,
+            )
+        }
+    }
+
+    fun playQueue(tracks: List<AudioTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        currentQueue = tracks
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val controller = mediaController ?: run {
+            connect()
+            return
+        }
+        val items = tracks.map { it.toMediaItem() }
+        controller.volume = 1f
+        controller.shuffleModeEnabled = shuffle
+        controller.setMediaItems(items, if (shuffle) tracks.indices.random() else safeIndex, 0L)
+        controller.prepare()
+        controller.play()
+        lastAccumulatedTickMs = System.currentTimeMillis()
+        syncFromController()
+    }
+
+    fun playTrackAtQueueIndex(index: Int) {
+        val controller = mediaController ?: return
+        if (index in 0 until controller.mediaItemCount) {
+            controller.seekToDefaultPosition(index)
+            controller.prepare()
+            controller.play()
+        }
+    }
+
+    fun addTracksToQueue(tracks: List<AudioTrack>) {
+        if (tracks.isEmpty()) return
+        val controller = mediaController ?: return
+        val existingIds = currentQueue.map { it.id }.toSet()
+        val toAdd = tracks.filter { it.id !in existingIds }
+        if (toAdd.isEmpty()) return
+        if (currentQueue.isEmpty()) {
+            playQueue(toAdd, 0, false)
+        } else {
+            currentQueue = currentQueue + toAdd
+            controller.addMediaItems(toAdd.map { it.toMediaItem() })
+            syncFromController()
+        }
+    }
+
+    fun removeTrackFromQueue(index: Int) {
+        val controller = mediaController ?: return
+        if (index !in currentQueue.indices) return
+        val mutable = currentQueue.toMutableList()
+        mutable.removeAt(index)
+        currentQueue = mutable
+        controller.removeMediaItem(index)
+        syncFromController()
+    }
+
+    fun clearQueue() {
+        flushListeningTime()
+        currentQueue = emptyList()
+        mediaController?.clearMediaItems()
+        mediaController?.pause()
+        syncFromController()
+    }
+
+    fun togglePlayPause() {
+        val controller = mediaController ?: return
+        if (controller.isPlaying) {
+            controller.pause()
+        } else {
+            if (controller.mediaItemCount == 0 && currentQueue.isNotEmpty()) {
+                playQueue(currentQueue, 0)
+            } else {
+                controller.volume = 1f
+                controller.play()
+            }
+        }
+    }
+
+    fun skipNext() {
+        val controller = mediaController ?: return
+        if (controller.hasNextMediaItem()) {
+            controller.seekToNextMediaItem()
+        } else if (controller.mediaItemCount > 0) {
+            controller.seekToDefaultPosition(0)
+        }
+        controller.play()
+    }
+
+    fun skipPrevious() {
+        val controller = mediaController ?: return
+        if (controller.currentPosition > 3500L) {
+            controller.seekTo(0L)
+        } else if (controller.hasPreviousMediaItem()) {
+            controller.seekToPreviousMediaItem()
+        } else if (controller.mediaItemCount > 0) {
+            controller.seekToDefaultPosition(controller.mediaItemCount - 1)
+        }
+        controller.play()
+    }
+
+    fun seekTo(positionMs: Long) {
+        mediaController?.seekTo(positionMs.coerceAtLeast(0L))
+        _playbackState.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    fun toggleShuffle() {
+        val controller = mediaController ?: return
+        controller.shuffleModeEnabled = !controller.shuffleModeEnabled
+        _playbackState.update { it.copy(shuffleEnabled = controller.shuffleModeEnabled) }
+    }
+
+    fun cycleRepeatMode() {
+        val controller = mediaController ?: return
+        val next = when (controller.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        controller.repeatMode = next
+    }
+
+    fun setNowPlayingOpen(open: Boolean) {
+        _playbackState.update {
+            it.copy(
+                isNowPlayingOpen = open,
+                isInAppBubbleVisible = if (open) false else it.isInAppBubbleVisible,
+            )
+        }
+    }
+
+    fun setInAppBubbleVisible(visible: Boolean) {
+        _playbackState.update {
+            it.copy(
+                isInAppBubbleVisible = visible,
+                isNowPlayingOpen = if (visible) false else it.isNowPlayingOpen,
+            )
+        }
+    }
+
+    fun refreshTrackMetadata(updatedTracks: List<AudioTrack>) {
+        if (currentQueue.isEmpty()) return
+        val byId = updatedTracks.associateBy { it.id }
+        currentQueue = currentQueue.map { byId[it.id] ?: it }
+        val activeId = _playbackState.value.currentTrack?.id
+        _playbackState.update { state ->
+            state.copy(
+                queue = currentQueue,
+                currentTrack = activeId?.let { byId[it] } ?: state.currentTrack,
+            )
+        }
+    }
+
+    fun startSleepTimerMinutes(minutes: Int) {
+        if (minutes <= 0) {
+            cancelSleepTimer()
+            return
+        }
+        sleepTimerJob?.cancel()
+        val totalMs = minutes * 60_000L
+        scope.launch {
+            val fadeOut = preferences.userPreferences.first().sleepFadeOut
+            _playbackState.update {
+                it.copy(
+                    sleepTimer = SleepTimerState(
+                        isActive = true,
+                        remainingMs = totalMs,
+                        totalMs = totalMs,
+                        stopAtEndOfTrack = false,
+                        fadeOutEnabled = fadeOut,
+                    ),
+                )
+            }
+            sleepTimerJob = scope.launch {
+                val endTime = System.currentTimeMillis() + totalMs
+                while (true) {
+                    val remaining = (endTime - System.currentTimeMillis()).coerceAtLeast(0L)
+                    val currentFade = _playbackState.value.sleepTimer.fadeOutEnabled
+                    _playbackState.update {
+                        it.copy(sleepTimer = it.sleepTimer.copy(remainingMs = remaining))
+                    }
+                    if (currentFade && remaining in 1L..10_000L) {
+                        val vol = (remaining.toFloat() / 10_000f).coerceIn(0.05f, 1f)
+                        mediaController?.volume = vol
+                    }
+                    if (remaining <= 0L) {
+                        flushListeningTime()
+                        mediaController?.pause()
+                        mediaController?.volume = 1f
+                        _playbackState.update {
+                            it.copy(
+                                sleepTimer = SleepTimerState(
+                                    isActive = false,
+                                    fadeOutEnabled = currentFade,
+                                ),
+                            )
+                        }
+                        break
+                    }
+                    delay(500L)
+                }
+            }
+        }
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        _playbackState.update {
+            it.copy(
+                sleepTimer = it.sleepTimer.copy(
+                    isActive = true,
+                    remainingMs = 0L,
+                    totalMs = 0L,
+                    stopAtEndOfTrack = true,
+                ),
+            )
+        }
+    }
+
+    fun setSleepFadeOut(enabled: Boolean) {
+        scope.launch {
+            preferences.setSleepFadeOut(enabled)
+        }
+        _playbackState.update {
+            it.copy(sleepTimer = it.sleepTimer.copy(fadeOutEnabled = enabled))
+        }
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        mediaController?.volume = 1f
+        _playbackState.update {
+            it.copy(
+                sleepTimer = SleepTimerState(
+                    isActive = false,
+                    fadeOutEnabled = it.sleepTimer.fadeOutEnabled,
+                ),
+            )
+        }
+    }
+
+    fun resetSessionCounter() {
+        _sessionListenedMs.value = 0L
+        pendingPersistMs = 0L
+    }
+
+    private fun attachEqualizerIfPossible() {
+        // Equalizer audio effect attaches gracefully to session 0 (global output mix) when supported
+        if (equalizer != null) return
+        runCatching {
+            val eq = Equalizer(0, 0)
+            eq.enabled = false
+            equalizer = eq
+            publishEqualizerState()
+        }.onFailure {
+            _equalizerState.value = EqualizerState(isAvailable = false)
+        }
+    }
+
+    fun setEqualizerEnabled(enabled: Boolean) {
+        val eq = equalizer ?: return
+        runCatching {
+            eq.enabled = enabled
+            publishEqualizerState()
+        }
+    }
+
+    fun setEqualizerBandLevel(bandIndex: Short, levelMb: Short) {
+        val eq = equalizer ?: return
+        runCatching {
+            eq.setBandLevel(bandIndex, levelMb)
+            publishEqualizerState()
+        }
+    }
+
+    fun applyEqualizerPreset(presetIndex: Int) {
+        val eq = equalizer ?: return
+        runCatching {
+            if (presetIndex in 0 until eq.numberOfPresets) {
+                eq.usePreset(presetIndex.toShort())
+                eq.enabled = true
+                publishEqualizerState()
+            }
+        }
+    }
+
+    private fun publishEqualizerState() {
+        val eq = equalizer ?: return
+        runCatching {
+            val range = eq.bandLevelRange
+            val bands = (0 until eq.numberOfBands).map { idx ->
+                val s = idx.toShort()
+                EqualizerBandUi(
+                    index = s,
+                    centerFreqHz = eq.getCenterFreq(s) / 1000,
+                    levelMb = eq.getBandLevel(s),
+                    minMb = range[0],
+                    maxMb = range[1],
+                )
+            }
+            val presets = (0 until eq.numberOfPresets).map { eq.getPresetName(it.toShort()) }
+            _equalizerState.value = EqualizerState(
+                isAvailable = true,
+                isEnabled = eq.enabled,
+                bands = bands,
+                presetNames = presets,
+                currentPresetIndex = eq.currentPreset.toInt(),
+            )
+        }
+    }
+
+    fun release() {
+        flushListeningTime()
+        tickerJob?.cancel()
+        sleepTimerJob?.cancel()
+        runCatching { equalizer?.release() }
+        equalizer = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
+    }
+
+    private fun AudioTrack.toMediaItem(): MediaItem {
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setArtworkUri(albumArtUri?.let { Uri.parse(it) })
+            .build()
+
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(Uri.parse(contentUri))
+            .setMediaMetadata(metadata)
+            .build()
+    }
+}

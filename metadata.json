@@ -1,0 +1,6 @@
+{
+  "name": "Music 3000",
+  "description": "Reproductor de música para Android con selección de carpetas, orden personalizable, contador de tiempo escuchado, temporizador para dormir y modo burbuja flotante.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
