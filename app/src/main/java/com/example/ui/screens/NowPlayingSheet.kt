@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.Schedule
@@ -87,6 +88,7 @@ fun NowPlayingScreen(
     onMinimizeBubble: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenStats: () -> Unit,
+    onOpenAiTrackInsight: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
     onPrevious: () -> Unit,
@@ -146,16 +148,29 @@ fun NowPlayingScreen(
                     )
                 }
 
-                IconButton(
-                    onClick = onMinimizeBubble,
-                    modifier = Modifier.testTag("now_playing_bubble_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BubbleChart,
-                        contentDescription = stringResource(R.string.cd_minimize_bubble),
-                        tint = SonoraMintAccent,
-                        modifier = Modifier.size(26.dp),
-                    )
+                Row {
+                    IconButton(
+                        onClick = onOpenAiTrackInsight,
+                        modifier = Modifier.testTag("now_playing_ai_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = "Analizar canción con IA",
+                            tint = SonoraIndigoBadge,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onMinimizeBubble,
+                        modifier = Modifier.testTag("now_playing_bubble_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BubbleChart,
+                            contentDescription = stringResource(R.string.cd_minimize_bubble),
+                            tint = SonoraMintAccent,
+                            modifier = Modifier.size(26.dp),
+                        )
+                    }
                 }
             }
 

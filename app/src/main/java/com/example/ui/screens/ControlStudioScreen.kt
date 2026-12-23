@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -105,6 +106,7 @@ fun ControlStudioScreen(
     onToggleEq: (Boolean) -> Unit,
     onSetEqBand: (Short, Short) -> Unit,
     onSelectEqPreset: (Int) -> Unit,
+    onOpenAiAssistant: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var customMinutesInput by remember { mutableStateOf("20") }
@@ -130,6 +132,51 @@ fun ControlStudioScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = SonoraTextSecondary,
                     )
+                }
+            }
+        }
+
+        // 0. ASISTENTE MUSICAL IA (GEMINI)
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SonoraSurfaceCard.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenAiAssistant)
+                    .testTag("control_ai_card"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(listOf(SonoraIndigoBadge, SonoraMintAccent))),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFF0A140F),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Asistente Musical IA",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SonoraTextPrimary,
+                        )
+                        Text(
+                            text = "Crea listas inteligentes, analiza tu escucha y pide consejos de EQ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SonoraTextSecondary,
+                        )
+                    }
                 }
             }
         }

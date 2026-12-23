@@ -53,6 +53,8 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ai.MusicAiViewModel
+import com.example.ai.configureAppCheck
 import com.example.data.NavTab
 import com.example.playback.FloatingBubbleService
 import com.example.ui.MainViewModel
@@ -67,6 +69,7 @@ import com.example.ui.screens.AddToPlaylistBottomSheet
 import com.example.ui.screens.ControlStudioScreen
 import com.example.ui.screens.CreatePlaylistDialog
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.MusicAiBottomSheet
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PipPlayerContent
 import com.example.ui.screens.QueuePlaylistsScreen
@@ -89,6 +92,10 @@ class MainActivity : ComponentActivity() {
             preferences = sonoraApp.preferences,
             playbackController = sonoraApp.playbackController,
         )
+    }
+
+    private val aiViewModel: MusicAiViewModel by viewModels {
+        MusicAiViewModel.Factory()
     }
 
     private val inPipMode = mutableStateOf(false)
@@ -115,6 +122,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
 
@@ -147,6 +155,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     SonoraMainRoot(
                         viewModel = viewModel,
+                        aiViewModel = aiViewModel,
                         hasOverlayPermission = hasOverlay,
                         onRequestOverlayPermission = { openOverlayPermissionSettings() },
                         onLaunchSystemBubbleNow = {
@@ -314,6 +323,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SonoraMainRoot(
     viewModel: MainViewModel,
+    aiViewModel: MusicAiViewModel,
     hasOverlayPermission: Boolean,
     onRequestOverlayPermission: () -> Unit,
     onLaunchSystemBubbleNow: () -> Unit,
@@ -337,6 +347,9 @@ private fun SonoraMainRoot(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchFormat by viewModel.searchFormatFilter.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val aiAssistantState by aiViewModel.assistantState.collectAsStateWithLifecycle()
+    val aiPlaylistState by aiViewModel.playlistState.collectAsStateWithLifecycle()
+    var showAiSheet by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     var requestedInitialPerm by remember { mutableStateOf(false) }
@@ -470,6 +483,7 @@ private fun SonoraMainRoot(
                                 }
                             },
                             onOpenContextMenu = { viewModel.updateDialogs { it.copy(showContextMenu = true) } },
+                            onOpenAiAssistant = { showAiSheet = true },
                             onRequestPermission = launchAudioPermission,
                             onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
                             onCreateDemoTracks = { viewModel.createDemoTracks() },
@@ -498,6 +512,7 @@ private fun SonoraMainRoot(
                             onToggleEq = { viewModel.playbackController.setEqualizerEnabled(it) },
                             onSetEqBand = { idx, level -> viewModel.playbackController.setEqualizerBandLevel(idx, level) },
                             onSelectEqPreset = { viewModel.playbackController.applyEqualizerPreset(it) },
+                            onOpenAiAssistant = { showAiSheet = true },
                         )
                     }
 
@@ -583,6 +598,10 @@ private fun SonoraMainRoot(
                 onOpenStats = {
                     viewModel.playbackController.setNowPlayingOpen(false)
                     viewModel.selectTab(NavTab.CONTROL)
+                },
+                onOpenAiTrackInsight = {
+                    playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
+                    showAiSheet = true
                 },
                 onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                 onNext = { viewModel.playbackController.skipNext() },
@@ -671,6 +690,27 @@ private fun SonoraMainRoot(
                     viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = true) }
                 },
                 onDismiss = { viewModel.updateDialogs { it.copy(showAddToPlaylistSheet = null) } },
+            )
+        }
+
+        if (showAiSheet) {
+            MusicAiBottomSheet(
+                assistantState = aiAssistantState,
+                playlistState = aiPlaylistState,
+                currentTrack = playback.currentTrack,
+                trackCount = allRawTracks.size,
+                onAskPrompt = { aiViewModel.askAssistant(it) },
+                onAnalyzeStats = { aiViewModel.analyzeListeningStats(stats, allRawTracks) },
+                onAnalyzeCurrentTrack = {
+                    playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
+                },
+                onGeneratePlaylist = { mood -> aiViewModel.generateSmartPlaylist(mood, allRawTracks) },
+                onSaveSmartPlaylist = { suggestion ->
+                    viewModel.createPlaylist(suggestion.name, suggestion.matchedTrackIds)
+                    aiViewModel.clearPlaylistResult()
+                    showAiSheet = false
+                },
+                onDismiss = { showAiSheet = false },
             )
         }
     }

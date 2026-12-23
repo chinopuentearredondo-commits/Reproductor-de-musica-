@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -107,6 +108,7 @@ fun LibraryScreen(
     onEnqueueSelected: () -> Unit,
     onAddSelectedToPlaylist: () -> Unit,
     onOpenContextMenu: () -> Unit,
+    onOpenAiAssistant: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenFolderPicker: () -> Unit,
     onCreateDemoTracks: () -> Unit,
@@ -281,6 +283,12 @@ fun LibraryScreen(
                             )
                         }
                     }
+                    HeaderIconPill(
+                        icon = Icons.Outlined.AutoAwesome,
+                        contentDescription = "Asistente IA",
+                        tag = "header_ai_button",
+                        onClick = onOpenAiAssistant,
+                    )
                     Spacer(modifier = Modifier.weight(1f))
                     Surface(
                         modifier = Modifier
