@@ -66,6 +66,7 @@ import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.SonoraContextMenuDialog
 import com.example.ui.screens.AddToPlaylistBottomSheet
+import com.example.ui.screens.BubbleCustomizerBottomSheet
 import com.example.ui.screens.ControlStudioScreen
 import com.example.ui.screens.CreatePlaylistDialog
 import com.example.ui.screens.LibraryScreen
@@ -202,10 +203,10 @@ class MainActivity : ComponentActivity() {
 
         if (autoBubble && hasTrack && isPlaying) {
             if (FloatingBubbleService.canDrawOverlays(this)) {
-                // System floating bubble will launch in onStop()
                 FloatingBubbleService.show(this)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // Graceful zero-permission floating PiP fallback when overlay isn't granted yet
+            } else if (viewModel.userPreferences.value.bubbleConfig.usePipFallback &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ) {
                 runCatching { enterPictureInPictureMode(buildPipParams()) }
             }
         }
@@ -350,6 +351,7 @@ private fun SonoraMainRoot(
     val aiAssistantState by aiViewModel.assistantState.collectAsStateWithLifecycle()
     val aiPlaylistState by aiViewModel.playlistState.collectAsStateWithLifecycle()
     var showAiSheet by remember { mutableStateOf(false) }
+    var showBubbleCustomizer by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     var requestedInitialPerm by remember { mutableStateOf(false) }
@@ -497,8 +499,10 @@ private fun SonoraMainRoot(
                             playback = playback,
                             equalizer = equalizer,
                             autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
+                            bubbleConfig = prefs.bubbleConfig,
                             hasOverlayPermission = hasOverlayPermission,
                             onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
+                            onCustomizeBubble = { showBubbleCustomizer = true },
                             onRequestOverlayPermission = onRequestOverlayPermission,
                             onLaunchSystemBubbleNow = onLaunchSystemBubbleNow,
                             onMinimizeInAppBubble = {
@@ -567,11 +571,14 @@ private fun SonoraMainRoot(
                     )
                 }
 
-                // In-app draggable floating bubble preview/mode
+                // In-app draggable circular floating bubble
                 FloatingBubbleOverlay(
                     playback = playback,
+                    config = prefs.bubbleConfig,
                     onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
                     onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                    onSkipPrevious = { viewModel.playbackController.skipPrevious() },
+                    onSkipNext = { viewModel.playbackController.skipNext() },
                     onDismiss = { viewModel.playbackController.setInAppBubbleVisible(false) },
                 )
             }
@@ -711,6 +718,21 @@ private fun SonoraMainRoot(
                     showAiSheet = false
                 },
                 onDismiss = { showAiSheet = false },
+            )
+        }
+
+        if (showBubbleCustomizer) {
+            val progress = if (playback.durationMs > 0L) {
+                (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+            } else 0.65f
+            BubbleCustomizerBottomSheet(
+                config = prefs.bubbleConfig,
+                currentTrack = playback.currentTrack,
+                isPlaying = playback.isPlaying,
+                progress = progress,
+                onUpdateConfig = { transform -> viewModel.updateBubbleConfig(transform) },
+                onResetConfig = { viewModel.resetBubbleConfig() },
+                onDismiss = { showBubbleCustomizer = false },
             )
         }
     }

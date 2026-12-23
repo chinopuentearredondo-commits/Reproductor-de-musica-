@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AudioFolder
 import com.example.data.AudioTrack
 import com.example.data.EqualizerState
+import com.example.data.FloatingBubbleConfig
 import com.example.data.LibraryViewMode
 import com.example.data.ListeningStatsSummary
 import com.example.data.NavTab
@@ -279,6 +280,19 @@ class MainViewModel(
 
     fun setAutoFloatingBubble(enabled: Boolean) {
         viewModelScope.launch { preferences.setAutoFloatingBubble(enabled) }
+    }
+
+    fun updateBubbleConfig(transform: (FloatingBubbleConfig) -> FloatingBubbleConfig) {
+        viewModelScope.launch {
+            val next = transform(userPreferences.value.bubbleConfig)
+            preferences.saveBubbleConfig(next)
+        }
+    }
+
+    fun resetBubbleConfig() {
+        viewModelScope.launch {
+            preferences.saveBubbleConfig(FloatingBubbleConfig())
+        }
     }
 
     fun navigateLibraryCategories() {

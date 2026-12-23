@@ -1,38 +1,52 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -41,22 +55,130 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.data.AudioTrack
+import com.example.data.BubbleRingColor
+import com.example.data.FloatingBubbleConfig
 import com.example.data.PlaybackUiState
 import com.example.data.ThumbnailStyle
-import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceSheet
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Draggable in-app floating music bubble with glowing radial progress arc.
- * Complements Android's native Picture-in-Picture bubble when leaving the app.
+ * Reusable pure circular spinning album-art bubble visual used for BOTH
+ * the draggable in-app bubble and the live preview in the Bubble Customizer.
+ */
+@Composable
+fun CircularSpinningBubble(
+    track: AudioTrack?,
+    isPlaying: Boolean,
+    progress: Float,
+    config: FloatingBubbleConfig,
+    modifier: Modifier = Modifier,
+) {
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying, config.spinSpeed) {
+        if (!isPlaying || config.spinSpeed <= 0.01f) return@LaunchedEffect
+        val anim = Animatable(angle)
+        val cycleMs = (12_000f / config.spinSpeed).toInt().coerceIn(2200, 45_000)
+        while (true) {
+            val target = anim.value + 360f
+            anim.animateTo(
+                targetValue = target,
+                animationSpec = tween(durationMillis = cycleMs, easing = LinearEasing),
+            ) {
+                angle = value % 360f
+            }
+        }
+    }
+
+    val ringColor = if (config.ringColor == BubbleRingColor.NONE) {
+        Color.Transparent
+    } else {
+        Color(android.graphics.Color.parseColor(config.ringColor.hex))
+    }
+
+    val outerSize = config.sizeDp.dp
+    val borderW = config.borderWidthDp.dp
+    val innerArtSize = (config.sizeDp - (config.borderWidthDp * 2f) - 4f).coerceAtLeast(32f).dp
+
+    Box(
+        modifier = modifier
+            .size(outerSize)
+            .alpha(config.opacity.coerceIn(0.2f, 1.0f))
+            .shadow(12.dp, CircleShape, ambientColor = ringColor, spotColor = ringColor)
+            .clip(CircleShape)
+            .background(Color(0xFF141C17)),
+        contentAlignment = Alignment.Center,
+    ) {
+        AlbumArtThumbnail(
+            track = track,
+            style = ThumbnailStyle.CIRCLE,
+            width = innerArtSize,
+            height = innerArtSize,
+            modifier = Modifier.rotate(angle),
+        )
+
+        if (config.vinylHole) {
+            val holeSize = innerArtSize * 0.28f
+            Box(
+                modifier = Modifier
+                    .size(holeSize)
+                    .clip(CircleShape)
+                    .background(Color(0xFF101612)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(holeSize * 0.35f)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.6f)),
+                )
+            }
+        }
+
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = borderW.toPx().coerceAtLeast(1.5.dp.toPx())
+            if (config.showProgressRing) {
+                drawArc(
+                    color = Color.White.copy(alpha = 0.2f),
+                    startAngle = -90f,
+                    sweepAngle = 360f,
+                    useCenter = false,
+                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                )
+                if (config.ringColor != BubbleRingColor.NONE) {
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * progress.coerceIn(0f, 1f),
+                        useCenter = false,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+            } else if (config.borderWidthDp > 0f && config.ringColor != BubbleRingColor.NONE) {
+                drawCircle(
+                    color = ringColor,
+                    style = Stroke(width = borderW.toPx()),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Draggable in-app circular floating bubble sharing FloatingBubbleConfig.
+ * Tap reveals a sleek compact mini pill with Prev/Play/Next/Open/Close.
  */
 @Composable
 fun FloatingBubbleOverlay(
     playback: PlaybackUiState,
+    config: FloatingBubbleConfig,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -72,107 +194,140 @@ fun FloatingBubbleOverlay(
             (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
         } else 0f
 
+        var expanded by remember { mutableStateOf(false) }
+        val scope = rememberCoroutineScope()
+
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val density = LocalDensity.current
-            val bubbleSizePx = with(density) { 74.dp.toPx() }
+            val bubbleSizePx = with(density) { config.sizeDp.dp.toPx() }
             val maxXPx = (with(density) { maxWidth.toPx() } - bubbleSizePx).coerceAtLeast(0f)
-            val maxYPx = (with(density) { maxHeight.toPx() } - bubbleSizePx - with(density) { 96.dp.toPx() }).coerceAtLeast(0f)
+            val maxYPx = (with(density) { maxHeight.toPx() } - bubbleSizePx).coerceAtLeast(0f)
 
-            var offsetX by remember { mutableFloatStateOf(maxXPx - with(density) { 14.dp.toPx() }) }
-            var offsetY by remember { mutableFloatStateOf(maxYPx * 0.65f) }
+            val offsetX = remember { Animatable(maxXPx - with(density) { 12.dp.toPx() }) }
+            val offsetY = remember { Animatable(maxYPx * 0.55f) }
 
-            Box(
+            val isOnRightHalf = offsetX.value > maxXPx / 2f
+
+            Row(
                 modifier = Modifier
                     .offset {
                         IntOffset(
-                            offsetX.coerceIn(0f, maxXPx).roundToInt(),
-                            offsetY.coerceIn(0f, maxYPx).roundToInt(),
+                            offsetX.value.coerceIn(0f, maxXPx).roundToInt(),
+                            offsetY.value.coerceIn(0f, maxYPx).roundToInt(),
                         )
-                    }
-                    .pointerInput(maxXPx, maxYPx) {
-                        detectDragGestures { change, dragAmount ->
-                            change.consume()
-                            offsetX = (offsetX + dragAmount.x).coerceIn(0f, maxXPx)
-                            offsetY = (offsetY + dragAmount.y).coerceIn(0f, maxYPx)
-                        }
                     }
                     .testTag("floating_in_app_bubble"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (expanded && isOnRightHalf) {
+                    CompactBubbleControlsPill(
+                        isPlaying = playback.isPlaying,
+                        onPrev = onSkipPrevious,
+                        onTogglePlay = onTogglePlayPause,
+                        onNext = onSkipNext,
+                        onExpand = {
+                            expanded = false
+                            onExpand()
+                        },
+                        onClose = {
+                            expanded = false
+                            onDismiss()
+                        },
+                    )
+                }
+
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
-                        .shadow(14.dp, CircleShape, ambientColor = SonoraMintAccent, spotColor = SonoraIndigoBadge)
-                        .clip(CircleShape)
-                        .background(
-                            Brush.radialGradient(
-                                listOf(SonoraSurfaceSheet, Color(0xFF0A0F0C)),
-                            ),
-                        )
-                        .clickable(onClick = onExpand),
-                    contentAlignment = Alignment.Center,
+                        .pointerInput(config.locked, config.snapToEdge, maxXPx, maxYPx) {
+                            if (!config.locked) {
+                                detectDragGestures(
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        scope.launch {
+                                            offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(0f, maxXPx))
+                                            offsetY.snapTo((offsetY.value + dragAmount.y).coerceIn(0f, maxYPx))
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (config.snapToEdge) {
+                                            val target = if (offsetX.value < maxXPx / 2f) 8f else maxXPx - 8f
+                                            scope.launch {
+                                                offsetX.animateTo(target.coerceIn(0f, maxXPx), tween(220))
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        .clickable { expanded = !expanded },
                 ) {
-                    AlbumArtThumbnail(
+                    CircularSpinningBubble(
                         track = track,
-                        style = ThumbnailStyle.CIRCLE,
-                        width = 58.dp,
-                        height = 58.dp,
+                        isPlaying = playback.isPlaying,
+                        progress = progress,
+                        config = config,
                     )
-
-                    Canvas(modifier = Modifier.size(70.dp)) {
-                        drawArc(
-                            color = Color.White.copy(alpha = 0.14f),
-                            startAngle = -90f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                        drawArc(
-                            brush = Brush.sweepGradient(listOf(SonoraIndigoBadge, SonoraMintAccent, SonoraIndigoBadge)),
-                            startAngle = -90f,
-                            sweepAngle = 360f * progress,
-                            useCenter = false,
-                            style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                    }
-
-                    // Semi-transparent center play/pause button
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.56f))
-                            .clickable(onClick = onTogglePlayPause),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Reproducir o pausar",
-                            tint = Color.White,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
                 }
 
-                // Small dismiss dot at top-right corner
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .minimumInteractiveComponentSize()
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onDismiss),
-                    color = SonoraSurfaceSheet,
-                    shape = CircleShape,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Cerrar burbuja",
-                            tint = Color.White.copy(alpha = 0.9f),
-                            modifier = Modifier.size(13.dp),
-                        )
-                    }
+                if (expanded && !isOnRightHalf) {
+                    CompactBubbleControlsPill(
+                        isPlaying = playback.isPlaying,
+                        onPrev = onSkipPrevious,
+                        onTogglePlay = onTogglePlayPause,
+                        onNext = onSkipNext,
+                        onExpand = {
+                            expanded = false
+                            onExpand()
+                        },
+                        onClose = {
+                            expanded = false
+                            onDismiss()
+                        },
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactBubbleControlsPill(
+    isPlaying: Boolean,
+    onPrev: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onExpand: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = SonoraSurfaceSheet.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, Color(0xFF3A463E)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onPrev) {
+                Icon(Icons.Rounded.SkipPrevious, contentDescription = "Anterior", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onTogglePlay) {
+                Icon(
+                    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = "Reproducir o pausar",
+                    tint = SonoraMintAccent,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            IconButton(onClick = onNext) {
+                Icon(Icons.Rounded.SkipNext, contentDescription = "Siguiente", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
+            IconButton(onClick = onExpand) {
+                Icon(Icons.Rounded.OpenInFull, contentDescription = "Abrir reproductor", tint = Color(0xFF9AA7F0), modifier = Modifier.size(18.dp))
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Rounded.Close, contentDescription = "Cerrar burbuja", tint = Color(0xFFA0ACA3), modifier = Modifier.size(18.dp))
             }
         }
     }

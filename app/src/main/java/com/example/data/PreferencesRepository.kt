@@ -5,6 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -23,6 +25,18 @@ class PreferencesRepository(private val context: Context) {
         val DISABLED_FOLDERS = stringSetPreferencesKey("disabled_folders")
         val AUTO_FLOATING_BUBBLE = booleanPreferencesKey("auto_floating_bubble")
         val SLEEP_FADE_OUT = booleanPreferencesKey("sleep_fade_out")
+
+        // Circular Floating Bubble customization keys
+        val BUBBLE_SIZE_DP = intPreferencesKey("bubble_size_dp")
+        val BUBBLE_OPACITY = floatPreferencesKey("bubble_opacity")
+        val BUBBLE_SPIN_SPEED = floatPreferencesKey("bubble_spin_speed")
+        val BUBBLE_LOCKED = booleanPreferencesKey("bubble_locked")
+        val BUBBLE_SNAP_EDGE = booleanPreferencesKey("bubble_snap_edge")
+        val BUBBLE_SHOW_PROGRESS = booleanPreferencesKey("bubble_show_progress")
+        val BUBBLE_BORDER_WIDTH = floatPreferencesKey("bubble_border_width")
+        val BUBBLE_VINYL_HOLE = booleanPreferencesKey("bubble_vinyl_hole")
+        val BUBBLE_RING_COLOR = stringPreferencesKey("bubble_ring_color")
+        val BUBBLE_USE_PIP_FALLBACK = booleanPreferencesKey("bubble_use_pip_fallback")
     }
 
     val userPreferences: Flow<UserPreferences> = context.sonoraDataStore.data.map { prefs ->
@@ -33,6 +47,10 @@ class PreferencesRepository(private val context: Context) {
         val thumbStyle = prefs[Keys.THUMBNAIL_STYLE]?.let { name ->
             ThumbnailStyle.entries.firstOrNull { it.name == name }
         } ?: ThumbnailStyle.PILL
+
+        val ringColor = prefs[Keys.BUBBLE_RING_COLOR]?.let { name ->
+            BubbleRingColor.entries.firstOrNull { it.name == name }
+        } ?: BubbleRingColor.MINT
 
         UserPreferences(
             displayOptions = ListDisplayOptions(
@@ -45,6 +63,18 @@ class PreferencesRepository(private val context: Context) {
             disabledFolders = prefs[Keys.DISABLED_FOLDERS] ?: emptySet(),
             autoFloatingBubbleOnExit = prefs[Keys.AUTO_FLOATING_BUBBLE] ?: true,
             sleepFadeOut = prefs[Keys.SLEEP_FADE_OUT] ?: true,
+            bubbleConfig = FloatingBubbleConfig(
+                sizeDp = (prefs[Keys.BUBBLE_SIZE_DP] ?: 62).coerceIn(46, 96),
+                opacity = (prefs[Keys.BUBBLE_OPACITY] ?: 0.95f).coerceIn(0.2f, 1.0f),
+                spinSpeed = (prefs[Keys.BUBBLE_SPIN_SPEED] ?: 1.0f).coerceIn(0f, 3.0f),
+                locked = prefs[Keys.BUBBLE_LOCKED] ?: false,
+                snapToEdge = prefs[Keys.BUBBLE_SNAP_EDGE] ?: false,
+                showProgressRing = prefs[Keys.BUBBLE_SHOW_PROGRESS] ?: true,
+                borderWidthDp = (prefs[Keys.BUBBLE_BORDER_WIDTH] ?: 2.5f).coerceIn(0f, 5f),
+                vinylHole = prefs[Keys.BUBBLE_VINYL_HOLE] ?: false,
+                ringColor = ringColor,
+                usePipFallback = prefs[Keys.BUBBLE_USE_PIP_FALLBACK] ?: false,
+            ),
         )
     }
 
@@ -86,5 +116,20 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setSleepFadeOut(enabled: Boolean) {
         context.sonoraDataStore.edit { it[Keys.SLEEP_FADE_OUT] = enabled }
+    }
+
+    suspend fun saveBubbleConfig(config: FloatingBubbleConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.BUBBLE_SIZE_DP] = config.sizeDp.coerceIn(46, 96)
+            prefs[Keys.BUBBLE_OPACITY] = config.opacity.coerceIn(0.2f, 1.0f)
+            prefs[Keys.BUBBLE_SPIN_SPEED] = config.spinSpeed.coerceIn(0f, 3.0f)
+            prefs[Keys.BUBBLE_LOCKED] = config.locked
+            prefs[Keys.BUBBLE_SNAP_EDGE] = config.snapToEdge
+            prefs[Keys.BUBBLE_SHOW_PROGRESS] = config.showProgressRing
+            prefs[Keys.BUBBLE_BORDER_WIDTH] = config.borderWidthDp.coerceIn(0f, 5f)
+            prefs[Keys.BUBBLE_VINYL_HOLE] = config.vinylHole
+            prefs[Keys.BUBBLE_RING_COLOR] = config.ringColor.name
+            prefs[Keys.BUBBLE_USE_PIP_FALLBACK] = config.usePipFallback
+        }
     }
 }

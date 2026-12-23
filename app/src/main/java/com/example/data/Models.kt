@@ -40,6 +40,29 @@ enum class ThumbnailStyle {
     CIRCLE,
 }
 
+enum class BubbleRingColor(val hex: String, val label: String) {
+    MINT("#6FE3A8", "Menta"),
+    INDIGO("#7786E0", "Índigo"),
+    CYAN("#5CE1E6", "Cian"),
+    AMBER("#F6C25B", "Ámbar"),
+    CORAL("#F27D72", "Coral"),
+    WHITE("#F1F5F2", "Blanco"),
+    NONE("#00000000", "Ninguno"),
+}
+
+data class FloatingBubbleConfig(
+    val sizeDp: Int = 62,
+    val opacity: Float = 0.95f,
+    val spinSpeed: Float = 1.0f,
+    val locked: Boolean = false,
+    val snapToEdge: Boolean = false,
+    val showProgressRing: Boolean = true,
+    val borderWidthDp: Float = 2.5f,
+    val vinylHole: Boolean = false,
+    val ringColor: BubbleRingColor = BubbleRingColor.MINT,
+    val usePipFallback: Boolean = false,
+)
+
 data class AudioTrack(
     val id: String,
     val contentUri: String,
@@ -86,6 +109,7 @@ data class UserPreferences(
     val enabledFoldersOnly: Set<String> = emptySet(),
     val autoFloatingBubbleOnExit: Boolean = true,
     val sleepFadeOut: Boolean = true,
+    val bubbleConfig: FloatingBubbleConfig = FloatingBubbleConfig(),
 )
 
 data class SleepTimerState(

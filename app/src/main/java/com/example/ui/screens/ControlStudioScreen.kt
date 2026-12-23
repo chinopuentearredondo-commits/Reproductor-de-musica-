@@ -68,8 +68,10 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.AudioTrack
 import com.example.data.EqualizerState
+import com.example.data.FloatingBubbleConfig
 import com.example.data.ListeningStatsSummary
 import com.example.data.PlaybackUiState
+import com.example.ui.components.CircularSpinningBubble
 import com.example.ui.components.SonoraCategoryBadge
 import com.example.ui.components.formatClockHms
 import com.example.ui.components.formatDurationMs
@@ -93,8 +95,10 @@ fun ControlStudioScreen(
     playback: PlaybackUiState,
     equalizer: EqualizerState,
     autoFloatingBubble: Boolean,
+    bubbleConfig: FloatingBubbleConfig,
     hasOverlayPermission: Boolean,
     onToggleAutoBubble: (Boolean) -> Unit,
+    onCustomizeBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onLaunchSystemBubbleNow: () -> Unit,
     onMinimizeInAppBubble: () -> Unit,
@@ -195,31 +199,25 @@ fun ControlStudioScreen(
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(listOf(SonoraIndigoBadge, SonoraMintAccent)),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.BubbleChart,
-                                contentDescription = null,
-                                tint = Color(0xFF0A140F),
-                            )
-                        }
+                        val previewProgress = if (playback.durationMs > 0L) {
+                            (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0.65f
+                        CircularSpinningBubble(
+                            track = playback.currentTrack,
+                            isPlaying = true,
+                            progress = previewProgress,
+                            config = bubbleConfig.copy(sizeDp = 50),
+                        )
                         Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Burbuja flotante al salir",
+                                text = "Burbuja circular al salir",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = SonoraTextPrimary,
                             )
                             Text(
-                                text = if (hasOverlayPermission) "Permiso concedido • Lista sobre otras apps"
-                                else "Requiere permiso para flotar sobre otras apps",
+                                text = if (hasOverlayPermission) "Lista sobre otras apps • ${bubbleConfig.sizeDp}dp • ${(bubbleConfig.opacity * 100).toInt()}%"
+                                else "Activa el permiso para que flote como círculo sobre otras apps",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (hasOverlayPermission) SonoraMintAccent else SonoraAmberStar,
                             )
@@ -236,7 +234,7 @@ fun ControlStudioScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Cuando sales de Music 3000 mientras suena música, aparece una burbuja arrastrable con controles de reproducir, pausar y siguiente sobre cualquier app.",
+                        text = "Solo flota un círculo con la foto de la canción que puedes mover libremente por toda la pantalla. Al tocarlo aparecen los controles rápidos.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SonoraTextSecondary,
                     )
@@ -301,6 +299,24 @@ fun ControlStudioScreen(
                         }
                         Spacer(modifier = Modifier.height(8.dp))
                     }
+
+                    OutlinedButton(
+                        onClick = onCustomizeBubble,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("customize_bubble_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, SonoraMintAccent.copy(alpha = 0.6f)),
+                    ) {
+                        Text(
+                            text = "Personalizar burbuja (giro, opacidad, fija…)",
+                            color = SonoraMintAccent,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     OutlinedButton(
                         onClick = onMinimizeInAppBubble,
