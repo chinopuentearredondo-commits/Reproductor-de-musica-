@@ -235,3 +235,8 @@ val SonoraTextMuted: Color get() = activeSonoraPalette.textMuted
 val SonoraDivider: Color get() = activeSonoraPalette.divider
 val SonoraGlowEmerald: Color get() = activeSonoraPalette.glowEmerald
 val SonoraGlowIndigo: Color get() = activeSonoraPalette.glowIndigo
+
+val SonoraSpotifyGreen = Color(0xFF1DB954)
+val SonoraYouTubeRed = Color(0xFFFF5A5F)
+val SonoraOnAccentDark = Color(0xFF0A140F)
+

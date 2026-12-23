@@ -87,4 +87,12 @@
     <string name="unknown_artist">Artista desconocido</string>
     <string name="unknown_album">Álbum desconocido</string>
     <string name="unknown_folder">Carpeta raíz</string>
+    <string name="connections_title">Conexiones</string>
+    <string name="connections_subtitle">Spotify, YouTube y YTDLnis</string>
+    <string name="connections_card_desc">Vincula tus listas OAuth, recibe enlaces compartidos y envíalos a YTDLnis</string>
+    <string name="cd_back_connections">Volver a Ajustes</string>
+    <string name="cd_copy_redirect_uri">Copiar URI de redirección</string>
+    <string name="cd_open_external_link">Abrir enlace externo</string>
+    <string name="cd_send_ytdlnis_audio">Enviar audio a YTDLnis</string>
+    <string name="cd_send_ytdlnis_video">Enviar video a YTDLnis</string>
 </resources>

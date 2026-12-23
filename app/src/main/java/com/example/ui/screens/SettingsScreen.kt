@@ -27,6 +27,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
@@ -88,12 +89,14 @@ import com.example.ui.theme.SonoraDivider
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraPalettes
+import com.example.ui.theme.SonoraSpotifyGreen
 import com.example.ui.theme.SonoraSurfaceCard
 import com.example.ui.theme.SonoraSurfacePill
 import com.example.ui.theme.SonoraSurfacePillBorder
 import com.example.ui.theme.SonoraTextMuted
 import com.example.ui.theme.SonoraTextPrimary
 import com.example.ui.theme.SonoraTextSecondary
+import com.example.ui.theme.SonoraYouTubeRed
 
 /**
  * Dedicated Settings / Ajustes hub containing everything moved out of the old Control tab:
@@ -128,6 +131,11 @@ fun SettingsScreen(
     onToggleSleepFadeOut: (Boolean) -> Unit,
     onResetStats: () -> Unit,
     onOpenAiAssistant: () -> Unit,
+    onOpenConnections: () -> Unit,
+    spotifyConnected: Boolean = false,
+    youtubeConnected: Boolean = false,
+    ytdlnisInstalled: Boolean = false,
+    pendingSharedCount: Int = 0,
     onOpenFolders: () -> Unit,
     onRescanLibrary: () -> Unit,
     onOpenLyrics: () -> Unit,
@@ -203,6 +211,79 @@ fun SettingsScreen(
                             text = "Crea listas inteligentes, analiza tu escucha y pide consejos de EQ",
                             style = MaterialTheme.typography.bodySmall,
                             color = SonoraTextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // 1b. CONEXIONES (SPOTIFY, YOUTUBE Y YTDLNIS)
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SonoraSurfaceCard.copy(alpha = 0.94f),
+                border = BorderStroke(
+                    1.dp,
+                    if (pendingSharedCount > 0 || spotifyConnected || youtubeConnected) {
+                        SonoraMintAccent.copy(alpha = 0.58f)
+                    } else {
+                        SonoraDivider
+                    },
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable(onClick = onOpenConnections)
+                    .testTag("settings_connections_card"),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(SonoraMintAccent.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Hub,
+                                contentDescription = null,
+                                tint = SonoraMintAccent,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.connections_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                text = stringResource(R.string.connections_card_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraTextSecondary,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ConnectionMiniBadge(
+                            label = if (spotifyConnected) "Spotify · OK" else "Spotify",
+                            accent = SonoraSpotifyGreen,
+                            active = spotifyConnected,
+                        )
+                        ConnectionMiniBadge(
+                            label = if (youtubeConnected) "YouTube · OK" else "YouTube",
+                            accent = SonoraYouTubeRed,
+                            active = youtubeConnected,
+                        )
+                        ConnectionMiniBadge(
+                            label = if (ytdlnisInstalled) "YTDLnis · Listo" else "YTDLnis",
+                            accent = SonoraMintAccent,
+                            active = ytdlnisInstalled,
                         )
                     }
                 }
@@ -1018,3 +1099,39 @@ private fun SettingsStatMiniCard(
         }
     }
 }
+
+@Composable
+private fun ConnectionMiniBadge(
+    label: String,
+    accent: Color,
+    active: Boolean,
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) accent.copy(alpha = 0.2f) else SonoraSurfacePill,
+        border = BorderStroke(
+            1.dp,
+            if (active) accent.copy(alpha = 0.65f) else SonoraSurfacePillBorder,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (active) accent else SonoraTextMuted),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (active) SonoraTextPrimary else SonoraTextSecondary,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
