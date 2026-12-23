@@ -379,6 +379,24 @@ class MainViewModel(
         setNowPlayingStyle(next)
     }
 
+    fun setGameModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(gameModeEnabled = enabled)
+            preferences.savePerformanceConfig(next)
+            _messages.tryEmit(
+                if (enabled) "Modo Juego activado: bajo consumo de CPU y RAM"
+                else "Modo Juego desactivado",
+            )
+        }
+    }
+
+    fun setAutoOptimizeOnExit(enabled: Boolean) {
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(autoOptimizeOnExit = enabled)
+            preferences.savePerformanceConfig(next)
+        }
+    }
+
     fun showMessage(msg: String) {
         _messages.tryEmit(msg)
     }

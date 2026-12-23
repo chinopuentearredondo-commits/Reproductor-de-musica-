@@ -18,7 +18,6 @@ import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 data class EqPreset(
     val name: String,
@@ -28,10 +27,10 @@ data class EqPreset(
 )
 
 /**
- * Shared real-time 5-band parametric/shelving biquad EQ engine wired directly
- * into ExoPlayer's AudioSink inside [SonoraMediaService]. Works reliably on
- * every Android device, speaker, Bluetooth headset, and emulator without relying
- * on device-blocked android.media.audiofx.Equalizer(0, 0).
+ * Ultra-light real-time 5-band biquad EQ engine wired directly into ExoPlayer's AudioSink.
+ * Uses flat FloatArrays, fast polynomial soft-limiting (no per-sample tanh), and instant
+ * zero-copy bypass whenever EQ is disabled or completely flat — ideal for low-end devices
+ * and heavy gaming sessions.
  */
 object SonoraEqEngine {
     val centerFrequenciesHz = listOf(60, 230, 910, 3600, 14000)
@@ -102,71 +101,109 @@ object SonoraEqEngine {
     }
 }
 
-private data class BiquadCoeffs(
-    val b0: Double = 1.0,
-    val b1: Double = 0.0,
-    val b2: Double = 0.0,
-    val a1: Double = 0.0,
-    val a2: Double = 0.0,
-) {
-    companion object {
-        fun lowShelf(sampleRate: Double, freqHz: Double, gainDb: Double): BiquadCoeffs {
-            if (abs(gainDb) < 0.05) return BiquadCoeffs()
-            val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.42)
-            val a = 10.0.pow(gainDb / 40.0)
-            val w0 = 2.0 * PI * safeFreq / sampleRate
-            val cosW0 = cos(w0)
-            val sinW0 = sin(w0)
-            val alpha = sinW0 / 2.0 * sqrt(2.0)
-            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+private class FlatBiquadBank(private val filterCount: Int = 6) {
+    // Coeffs packed as [b0, b1, b2, a1, a2] per filter (zero object allocations in hot loop)
+    val c = FloatArray(filterCount * 5)
+    val active = BooleanArray(filterCount)
+    var activeCount: Int = 0
+        private set
 
-            val b0 = a * ((a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha)
-            val b1 = 2.0 * a * ((a - 1) - (a + 1) * cosW0)
-            val b2 = a * ((a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha)
-            val a0 = (a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha
-            val a1 = -2.0 * ((a - 1) + (a + 1) * cosW0)
-            val a2 = (a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha
+    // Delay lines packed as filterIdx * channelCount + ch
+    var z1 = FloatArray(filterCount * 2)
+    var z2 = FloatArray(filterCount * 2)
+    var channelCount = 2
 
-            return BiquadCoeffs(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-        }
+    fun ensureChannels(channels: Int) {
+        if (channelCount == channels && z1.size == filterCount * channels) return
+        channelCount = channels
+        z1 = FloatArray(filterCount * channels)
+        z2 = FloatArray(filterCount * channels)
+    }
 
-        fun highShelf(sampleRate: Double, freqHz: Double, gainDb: Double): BiquadCoeffs {
-            if (abs(gainDb) < 0.05) return BiquadCoeffs()
-            val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
-            val a = 10.0.pow(gainDb / 40.0)
-            val w0 = 2.0 * PI * safeFreq / sampleRate
-            val cosW0 = cos(w0)
-            val sinW0 = sin(w0)
-            val alpha = sinW0 / 2.0 * sqrt(2.0)
-            val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+    fun clearState() {
+        z1.fill(0f)
+        z2.fill(0f)
+    }
 
-            val b0 = a * ((a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha)
-            val b1 = -2.0 * a * ((a - 1) + (a + 1) * cosW0)
-            val b2 = a * ((a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha)
-            val a0 = (a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha
-            val a1 = 2.0 * ((a - 1) - (a + 1) * cosW0)
-            val a2 = (a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha
+    private fun setIdentity(idx: Int) {
+        val o = idx * 5
+        c[o] = 1f; c[o + 1] = 0f; c[o + 2] = 0f; c[o + 3] = 0f; c[o + 4] = 0f
+        active[idx] = false
+    }
 
-            return BiquadCoeffs(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-        }
+    private fun writeCoeffs(idx: Int, b0: Double, b1: Double, b2: Double, a0: Double, a1: Double, a2: Double) {
+        val invA0 = 1.0 / a0
+        val o = idx * 5
+        c[o] = (b0 * invA0).toFloat()
+        c[o + 1] = (b1 * invA0).toFloat()
+        c[o + 2] = (b2 * invA0).toFloat()
+        c[o + 3] = (a1 * invA0).toFloat()
+        c[o + 4] = (a2 * invA0).toFloat()
+        active[idx] = true
+    }
 
-        fun peaking(sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 1.15): BiquadCoeffs {
-            if (abs(gainDb) < 0.05) return BiquadCoeffs()
-            val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
-            val a = 10.0.pow(gainDb / 40.0)
-            val w0 = 2.0 * PI * safeFreq / sampleRate
-            val cosW0 = cos(w0)
-            val alpha = sin(w0) / (2.0 * q)
+    fun setLowShelf(idx: Int, sampleRate: Double, freqHz: Double, gainDb: Double) {
+        if (abs(gainDb) < 0.05) { setIdentity(idx); return }
+        val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.42)
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * safeFreq / sampleRate
+        val cosW0 = cos(w0)
+        val sinW0 = sin(w0)
+        val alpha = sinW0 * 0.7071067811865476 // sqrt(2)/2
+        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        writeCoeffs(
+            idx,
+            b0 = a * ((a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha),
+            b1 = 2.0 * a * ((a - 1) - (a + 1) * cosW0),
+            b2 = a * ((a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha),
+            a0 = (a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha,
+            a1 = -2.0 * ((a - 1) + (a + 1) * cosW0),
+            a2 = (a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha,
+        )
+    }
 
-            val b0 = 1.0 + alpha * a
-            val b1 = -2.0 * cosW0
-            val b2 = 1.0 - alpha * a
-            val a0 = 1.0 + alpha / a
-            val a1 = -2.0 * cosW0
-            val a2 = 1.0 - alpha / a
+    fun setHighShelf(idx: Int, sampleRate: Double, freqHz: Double, gainDb: Double) {
+        if (abs(gainDb) < 0.05) { setIdentity(idx); return }
+        val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * safeFreq / sampleRate
+        val cosW0 = cos(w0)
+        val sinW0 = sin(w0)
+        val alpha = sinW0 * 0.7071067811865476
+        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        writeCoeffs(
+            idx,
+            b0 = a * ((a + 1) + (a - 1) * cosW0 + twoSqrtAAlpha),
+            b1 = -2.0 * a * ((a - 1) + (a + 1) * cosW0),
+            b2 = a * ((a + 1) + (a - 1) * cosW0 - twoSqrtAAlpha),
+            a0 = (a + 1) - (a - 1) * cosW0 + twoSqrtAAlpha,
+            a1 = 2.0 * ((a - 1) - (a + 1) * cosW0),
+            a2 = (a + 1) - (a - 1) * cosW0 - twoSqrtAAlpha,
+        )
+    }
 
-            return BiquadCoeffs(b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
-        }
+    fun setPeaking(idx: Int, sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 1.15) {
+        if (abs(gainDb) < 0.05) { setIdentity(idx); return }
+        val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
+        val a = 10.0.pow(gainDb / 40.0)
+        val w0 = 2.0 * PI * safeFreq / sampleRate
+        val cosW0 = cos(w0)
+        val alpha = sin(w0) / (2.0 * q)
+        writeCoeffs(
+            idx,
+            b0 = 1.0 + alpha * a,
+            b1 = -2.0 * cosW0,
+            b2 = 1.0 - alpha * a,
+            a0 = 1.0 + alpha / a,
+            a1 = -2.0 * cosW0,
+            a2 = 1.0 - alpha / a,
+        )
+    }
+
+    fun recomputeActiveCount() {
+        var count = 0
+        for (i in 0 until filterCount) if (active[i]) count++
+        activeCount = count
     }
 }
 
@@ -174,13 +211,10 @@ private data class BiquadCoeffs(
 class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
 
     private var lastVersion = -1
-    private var enabled = false
-    private var preampLinear = 1.0
-    private var virtualizerMix = 0.0
-    private var coeffs: Array<BiquadCoeffs> = Array(6) { BiquadCoeffs() }
-    // Delay lines indexed as [filterIndex][channelIndex]
-    private var z1: Array<DoubleArray> = Array(6) { DoubleArray(2) }
-    private var z2: Array<DoubleArray> = Array(6) { DoubleArray(2) }
+    private var shouldProcess = false
+    private var preampLinear = 1f
+    private var virtualizerMix = 0f
+    private val bank = FlatBiquadBank(6)
 
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
@@ -188,22 +222,17 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.channelCount <= 0) {
             return AudioProcessor.AudioFormat.NOT_SET
         }
-        val ch = inputAudioFormat.channelCount
-        z1 = Array(6) { DoubleArray(ch) }
-        z2 = Array(6) { DoubleArray(ch) }
+        bank.ensureChannels(inputAudioFormat.channelCount)
         lastVersion = -1
         return inputAudioFormat
     }
 
     override fun onFlush() {
-        for (i in z1.indices) {
-            z1[i].fill(0.0)
-            z2[i].fill(0.0)
-        }
+        bank.clearState()
     }
 
     override fun onReset() {
-        onFlush()
+        bank.clearState()
         lastVersion = -1
     }
 
@@ -212,24 +241,25 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         if (currentVer == lastVersion) return
         lastVersion = currentVer
         val cfg = SonoraEqEngine.getConfig()
-        enabled = cfg.enabled
-        preampLinear = 10.0.pow(cfg.preampDb.toDouble() / 20.0)
-        virtualizerMix = (cfg.virtualizer / 100.0) * 0.45
+        preampLinear = 10.0.pow(cfg.preampDb.toDouble() / 20.0).toFloat()
+        virtualizerMix = ((cfg.virtualizer / 100f) * 0.45f)
 
         val bands = cfg.bandsMb
         val freqs = SonoraEqEngine.centerFrequenciesHz
-        val bassDb = (cfg.bassBoost / 100.0) * 9.0 // up to +9 dB dedicated sub-bass shelf
+        val bassDb = (cfg.bassBoost / 100.0) * 9.0
 
-        coeffs = arrayOf(
-            // Extra smooth bass boost shelf at 85 Hz
-            BiquadCoeffs.lowShelf(sampleRate, 85.0, bassDb),
-            // 5-band graphic EQ
-            BiquadCoeffs.lowShelf(sampleRate, freqs[0].toDouble(), bands.getOrElse(0) { 0 } / 100.0),
-            BiquadCoeffs.peaking(sampleRate, freqs[1].toDouble(), bands.getOrElse(1) { 0 } / 100.0),
-            BiquadCoeffs.peaking(sampleRate, freqs[2].toDouble(), bands.getOrElse(2) { 0 } / 100.0),
-            BiquadCoeffs.peaking(sampleRate, freqs[3].toDouble(), bands.getOrElse(3) { 0 } / 100.0),
-            BiquadCoeffs.highShelf(sampleRate, freqs[4].toDouble(), bands.getOrElse(4) { 0 } / 100.0),
-        )
+        bank.setLowShelf(0, sampleRate, 85.0, bassDb)
+        bank.setLowShelf(1, sampleRate, freqs[0].toDouble(), bands.getOrElse(0) { 0 } / 100.0)
+        bank.setPeaking(2, sampleRate, freqs[1].toDouble(), bands.getOrElse(1) { 0 } / 100.0)
+        bank.setPeaking(3, sampleRate, freqs[2].toDouble(), bands.getOrElse(2) { 0 } / 100.0)
+        bank.setPeaking(4, sampleRate, freqs[3].toDouble(), bands.getOrElse(3) { 0 } / 100.0)
+        bank.setHighShelf(5, sampleRate, freqs[4].toDouble(), bands.getOrElse(4) { 0 } / 100.0)
+        bank.recomputeActiveCount()
+
+        val hasGainChange = abs(preampLinear - 1f) > 0.005f
+        val hasVirt = virtualizerMix > 0.001f
+        // Zero-copy fast bypass when disabled OR completely flat (saves massive CPU during games)
+        shouldProcess = cfg.enabled && (bank.activeCount > 0 || hasGainChange || hasVirt)
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -241,77 +271,100 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         refreshCoeffsIfNeeded(sampleRate)
 
         val outputBuffer = replaceOutputBuffer(remaining)
-        if (!enabled) {
+        if (!shouldProcess) {
             outputBuffer.put(inputBuffer)
             outputBuffer.flip()
             return
         }
 
         val frameCount = remaining / (2 * channels)
-        val localCoeffs = coeffs
-        val localZ1 = z1
-        val localZ2 = z2
-        val localPreamp = preampLinear
-        val localVirt = virtualizerMix
+        val coeffs = bank.c
+        val active = bank.active
+        val z1 = bank.z1
+        val z2 = bank.z2
+        val preampScale = preampLinear * INV_SHORT_MAX
+        val virt = virtualizerMix
 
         if (channels == 2) {
             for (f in 0 until frameCount) {
-                var l = (inputBuffer.short / 32768.0) * localPreamp
-                var r = (inputBuffer.short / 32768.0) * localPreamp
+                var l = inputBuffer.short * preampScale
+                var r = inputBuffer.short * preampScale
 
                 for (i in 0 until 6) {
-                    val c = localCoeffs[i]
-                    val outL = c.b0 * l + localZ1[i][0]
-                    localZ1[i][0] = c.b1 * l - c.a1 * outL + localZ2[i][0]
-                    localZ2[i][0] = c.b2 * l - c.a2 * outL
+                    if (!active[i]) continue
+                    val co = i * 5
+                    val b0 = coeffs[co]
+                    val b1 = coeffs[co + 1]
+                    val b2 = coeffs[co + 2]
+                    val a1 = coeffs[co + 3]
+                    val a2 = coeffs[co + 4]
+
+                    val sL = i shl 1
+                    val outL = b0 * l + z1[sL]
+                    z1[sL] = b1 * l - a1 * outL + z2[sL]
+                    z2[sL] = b2 * l - a2 * outL
                     l = outL
 
-                    val outR = c.b0 * r + localZ1[i][1]
-                    localZ1[i][1] = c.b1 * r - c.a1 * outR + localZ2[i][1]
-                    localZ2[i][1] = c.b2 * r - c.a2 * outR
+                    val sR = sL + 1
+                    val outR = b0 * r + z1[sR]
+                    z1[sR] = b1 * r - a1 * outR + z2[sR]
+                    z2[sR] = b2 * r - a2 * outR
                     r = outR
                 }
 
-                // Stereo widener / virtualizer (mid-side processing)
-                if (localVirt > 0.001) {
-                    val mid = 0.5 * (l + r)
-                    val side = 0.5 * (l - r) * (1.0 + localVirt)
+                if (virt > 0.001f) {
+                    val mid = 0.5f * (l + r)
+                    val side = 0.5f * (l - r) * (1f + virt)
                     l = mid + side
                     r = mid - side
                 }
 
-                outputBuffer.putShort(softLimitToShort(l))
-                outputBuffer.putShort(softLimitToShort(r))
+                outputBuffer.putShort(fastSoftLimitToShort(l))
+                outputBuffer.putShort(fastSoftLimitToShort(r))
             }
         } else {
             for (f in 0 until frameCount) {
                 for (ch in 0 until channels) {
-                    var x = (inputBuffer.short / 32768.0) * localPreamp
+                    var x = inputBuffer.short * preampScale
                     for (i in 0 until 6) {
-                        val c = localCoeffs[i]
-                        val out = c.b0 * x + localZ1[i][ch]
-                        localZ1[i][ch] = c.b1 * x - c.a1 * out + localZ2[i][ch]
-                        localZ2[i][ch] = c.b2 * x - c.a2 * out
+                        if (!active[i]) continue
+                        val co = i * 5
+                        val si = i * channels + ch
+                        val out = coeffs[co] * x + z1[si]
+                        z1[si] = coeffs[co + 1] * x - coeffs[co + 3] * out + z2[si]
+                        z2[si] = coeffs[co + 2] * x - coeffs[co + 4] * out
                         x = out
                     }
-                    outputBuffer.putShort(softLimitToShort(x))
+                    outputBuffer.putShort(fastSoftLimitToShort(x))
                 }
             }
         }
 
-        // Preserve any trailing odd bytes (should never happen for aligned 16-bit PCM)
         while (inputBuffer.hasRemaining()) {
             outputBuffer.put(inputBuffer.get())
         }
         outputBuffer.flip()
     }
 
-    private fun softLimitToShort(sample: Double): Short {
+    /**
+     * Fast branchless rational soft-limiter (avoids expensive native tanh() per PCM sample).
+     */
+    private fun fastSoftLimitToShort(sample: Float): Short {
         val limited = when {
-            sample > 0.90 -> 0.90 + 0.10 * tanh((sample - 0.90) / 0.10)
-            sample < -0.90 -> -0.90 + 0.10 * tanh((sample + 0.90) / 0.10)
+            sample > 0.90f -> {
+                val d = sample - 0.90f
+                0.90f + 0.10f * (d / (0.10f + d))
+            }
+            sample < -0.90f -> {
+                val d = -sample - 0.90f
+                -0.90f - 0.10f * (d / (0.10f + d))
+            }
             else -> sample
         }
-        return (limited * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+        return (limited * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+    }
+
+    companion object {
+        private const val INV_SHORT_MAX = 1f / 32768f
     }
 }

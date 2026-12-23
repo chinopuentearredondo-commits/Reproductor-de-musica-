@@ -48,6 +48,10 @@ class PreferencesRepository(private val context: Context) {
         val BG_BLUR_DP = floatPreferencesKey("bg_blur_dp")
         val NOW_PLAYING_STYLE = stringPreferencesKey("now_playing_style")
 
+        // Performance / Game Mode keys
+        val GAME_MODE_ENABLED = booleanPreferencesKey("game_mode_enabled")
+        val AUTO_OPTIMIZE_ON_EXIT = booleanPreferencesKey("auto_optimize_on_exit")
+
         // Real-time DSP Equalizer keys
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_BANDS_MB = stringPreferencesKey("eq_bands_mb")
@@ -119,6 +123,10 @@ class PreferencesRepository(private val context: Context) {
                 blurDp = (prefs[Keys.BG_BLUR_DP] ?: 0f).coerceIn(0f, 24f),
             ),
             nowPlayingStyle = npStyle,
+            performanceConfig = PerformanceConfig(
+                gameModeEnabled = prefs[Keys.GAME_MODE_ENABLED] ?: false,
+                autoOptimizeOnExit = prefs[Keys.AUTO_OPTIMIZE_ON_EXIT] ?: true,
+            ),
             eqConfig = EqualizerConfig(
                 enabled = prefs[Keys.EQ_ENABLED] ?: false,
                 bandsMb = bandsMb,
@@ -205,6 +213,13 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setNowPlayingStyle(style: NowPlayingStyle) {
         context.sonoraDataStore.edit { it[Keys.NOW_PLAYING_STYLE] = style.name }
+    }
+
+    suspend fun savePerformanceConfig(config: PerformanceConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.GAME_MODE_ENABLED] = config.gameModeEnabled
+            prefs[Keys.AUTO_OPTIMIZE_ON_EXIT] = config.autoOptimizeOnExit
+        }
     }
 
     suspend fun saveEqConfig(config: EqualizerConfig) {

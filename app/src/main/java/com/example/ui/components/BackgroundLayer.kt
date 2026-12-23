@@ -35,6 +35,7 @@ import java.io.File
 @Composable
 fun SonoraBackgroundLayer(
     config: BackgroundConfig,
+    lowPowerMode: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -44,7 +45,7 @@ fun SonoraBackgroundLayer(
         }
     }
 
-    val effectiveBlurModifier = if (config.blurDp > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val effectiveBlurModifier = if (!lowPowerMode && config.blurDp > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur(config.blurDp.dp)
     } else {
         Modifier

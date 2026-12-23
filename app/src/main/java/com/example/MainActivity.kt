@@ -186,6 +186,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        sonoraApp.playbackController.setAppInForeground(true)
         hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
         // Hide external bubble once user is back inside the app
         FloatingBubbleService.hide(this)
@@ -193,6 +194,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        sonoraApp.playbackController.setAppInForeground(false)
         val autoBubble = viewModel.userPreferences.value.autoFloatingBubbleOnExit
         val isPlaying = viewModel.playbackState.value.isPlaying
         val hasTrack = viewModel.playbackState.value.currentTrack != null
@@ -490,8 +492,9 @@ private fun SonoraMainRoot(
     }
 
     // Customizable background (theme gradient, preset wallpaper, or user gallery photo)
+    val isLowPowerMode = prefs.performanceConfig.gameModeEnabled
     Box(modifier = Modifier.fillMaxSize()) {
-        SonoraBackgroundLayer(config = prefs.backgroundConfig)
+        SonoraBackgroundLayer(config = prefs.backgroundConfig, lowPowerMode = isLowPowerMode)
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -569,10 +572,20 @@ private fun SonoraMainRoot(
                             autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
                             bubbleConfig = prefs.bubbleConfig,
                             currentThemeStyle = prefs.appThemeStyle,
+                            performanceConfig = prefs.performanceConfig,
                             hasOverlayPermission = hasOverlayPermission,
                             onSelectThemeStyle = { viewModel.setAppThemeStyle(it) },
                             onOpenThemesSheet = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
                             onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
+                            onToggleGameMode = { viewModel.setGameModeEnabled(it) },
+                            onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
+                            onOpenAppBatterySettings = {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${context.packageName}"),
+                                )
+                                runCatching { context.startActivity(intent) }
+                            },
                             onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
                             onCustomizeBubble = { showBubbleCustomizer = true },
                             onRequestOverlayPermission = onRequestOverlayPermission,
@@ -693,6 +706,7 @@ private fun SonoraMainRoot(
                     playback = playback,
                     backgroundConfig = prefs.backgroundConfig,
                     selectedTab = selectedTab,
+                    lowPowerMode = isLowPowerMode,
                     onSelectTab = { viewModel.selectTab(it) },
                     onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                     onToggleStyle = { viewModel.toggleNowPlayingStyle() },
@@ -731,6 +745,7 @@ private fun SonoraMainRoot(
                     playback = playback,
                     stats = stats,
                     backgroundConfig = prefs.backgroundConfig,
+                    lowPowerMode = isLowPowerMode,
                     onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                     onToggleStyle = { viewModel.toggleNowPlayingStyle() },
                     onMinimizeBubble = {

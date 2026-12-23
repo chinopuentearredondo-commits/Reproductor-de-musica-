@@ -116,6 +116,7 @@ fun NowPlayingWaveLayout(
     playback: PlaybackUiState,
     backgroundConfig: BackgroundConfig,
     selectedTab: NavTab,
+    lowPowerMode: Boolean = false,
     onSelectTab: (NavTab) -> Unit,
     onClose: () -> Unit,
     onToggleStyle: () -> Unit,
@@ -154,7 +155,7 @@ fun NowPlayingWaveLayout(
                 detectTapGestures { /* consume */ }
             },
     ) {
-        SonoraBackgroundLayer(config = backgroundConfig)
+        SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
 
         Column(
             modifier = Modifier

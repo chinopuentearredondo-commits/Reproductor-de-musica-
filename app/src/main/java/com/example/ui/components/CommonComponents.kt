@@ -81,7 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.AudioFolder
@@ -190,6 +190,7 @@ fun AlbumArtThumbnail(
         R.drawable.img_album_fallback_indigo
     }
 
+    val fallbackPainter = painterResource(id = fallbackRes)
     Box(
         modifier = modifier
             .size(width = actualWidth, height = actualHeight)
@@ -198,34 +199,25 @@ fun AlbumArtThumbnail(
         contentAlignment = Alignment.Center,
     ) {
         if (track?.albumArtUri != null) {
-            SubcomposeAsyncImage(
-                model = ImageRequest.Builder(LocalContext.current)
+            val context = LocalContext.current
+            val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { actualWidth.roundToPx().coerceIn(64, 960) }
+            val heightPx = with(androidx.compose.ui.platform.LocalDensity.current) { actualHeight.roundToPx().coerceIn(64, 960) }
+            AsyncImage(
+                model = ImageRequest.Builder(context)
                     .data(track.albumArtUri)
-                    .crossfade(true)
+                    .size(widthPx, heightPx)
+                    .crossfade(false)
                     .build(),
+                placeholder = fallbackPainter,
+                error = fallbackPainter,
+                fallback = fallbackPainter,
                 contentDescription = stringResource(R.string.cd_album_art, track.title),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                error = {
-                    Image(
-                        painter = painterResource(id = fallbackRes),
-                        contentDescription = stringResource(R.string.cd_album_art, track.title),
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                },
-                loading = {
-                    Image(
-                        painter = painterResource(id = fallbackRes),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                },
             )
         } else {
             Image(
-                painter = painterResource(id = fallbackRes),
+                painter = fallbackPainter,
                 contentDescription = track?.let { stringResource(R.string.cd_album_art, it.title) },
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -240,28 +232,37 @@ fun AnimatedMiniEqualizer(
     tint: Color = SonoraMintAccent,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "eq_bars")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-        label = "b1",
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
-        label = "b2",
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
-        label = "b3",
-    )
-    val h1 = if (isPlaying) bar1 else 0.35f
-    val h2 = if (isPlaying) bar2 else 0.65f
-    val h3 = if (isPlaying) bar3 else 0.45f
+    val h1: Float
+    val h2: Float
+    val h3: Float
+    if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eq_bars")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+            label = "b1",
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 0.3f,
+            animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
+            label = "b2",
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
+            label = "b3",
+        )
+        h1 = bar1
+        h2 = bar2
+        h3 = bar3
+    } else {
+        h1 = 0.35f
+        h2 = 0.65f
+        h3 = 0.45f
+    }
 
     Row(
         modifier = modifier.height(14.dp),

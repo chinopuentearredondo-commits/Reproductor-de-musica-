@@ -76,6 +76,11 @@ enum class NowPlayingStyle(val displayName: String) {
     COMPACT_WAVE("Onda"),
 }
 
+data class PerformanceConfig(
+    val gameModeEnabled: Boolean = false,
+    val autoOptimizeOnExit: Boolean = true,
+)
+
 enum class BubbleRingColor(val hex: String, val label: String) {
     MINT("#6FE3A8", "Menta"),
     INDIGO("#7786E0", "Índigo"),
@@ -158,6 +163,7 @@ data class UserPreferences(
     val appThemeStyle: AppThemeStyle = AppThemeStyle.EMERALD_FOREST,
     val backgroundConfig: BackgroundConfig = BackgroundConfig(),
     val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.COMPACT_WAVE,
+    val performanceConfig: PerformanceConfig = PerformanceConfig(),
     val eqConfig: EqualizerConfig = EqualizerConfig(),
 )
 

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -72,6 +73,7 @@ import com.example.data.AudioTrack
 import com.example.data.EqualizerState
 import com.example.data.FloatingBubbleConfig
 import com.example.data.ListeningStatsSummary
+import com.example.data.PerformanceConfig
 import com.example.data.PlaybackUiState
 import com.example.ui.components.CircularSpinningBubble
 import com.example.ui.components.SonoraCategoryBadge
@@ -101,10 +103,14 @@ fun ControlStudioScreen(
     autoFloatingBubble: Boolean,
     bubbleConfig: FloatingBubbleConfig,
     currentThemeStyle: AppThemeStyle,
+    performanceConfig: PerformanceConfig = PerformanceConfig(),
     hasOverlayPermission: Boolean,
     onSelectThemeStyle: (AppThemeStyle) -> Unit,
     onOpenThemesSheet: () -> Unit,
     onOpenMostPlayed: () -> Unit,
+    onToggleGameMode: (Boolean) -> Unit = {},
+    onToggleAutoOptimizeOnExit: (Boolean) -> Unit = {},
+    onOpenAppBatterySettings: () -> Unit = {},
     onToggleAutoBubble: (Boolean) -> Unit,
     onCustomizeBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
@@ -269,6 +275,145 @@ fun ControlStudioScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 0.75 MODO JUEGO Y RENDIMIENTO
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SonoraSurfaceCard.copy(alpha = 0.94f),
+                border = BorderStroke(
+                    1.dp,
+                    if (performanceConfig.gameModeEnabled) SonoraMintAccent.copy(alpha = 0.65f) else SonoraDivider,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (performanceConfig.gameModeEnabled) SonoraMintAccent.copy(alpha = 0.22f)
+                                    else SonoraSurfacePill,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Speed,
+                                contentDescription = null,
+                                tint = if (performanceConfig.gameModeEnabled) SonoraMintAccent else SonoraIndigoBadge,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Modo Juego y Rendimiento",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                text = if (performanceConfig.gameModeEnabled) {
+                                    "Activo: bajo consumo de CPU, GPU y RAM"
+                                } else {
+                                    "Optimizado para jugar sin tirones ni cierres"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (performanceConfig.gameModeEnabled) SonoraMintAccent else SonoraTextSecondary,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Modo Juego",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                text = "Reduce FPS de la burbuja, animaciones y desenfoque",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraTextMuted,
+                            )
+                        }
+                        Switch(
+                            checked = performanceConfig.gameModeEnabled,
+                            onCheckedChange = onToggleGameMode,
+                            modifier = Modifier.testTag("game_mode_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = SonoraTextPrimary,
+                                checkedTrackColor = SonoraMintAccent.copy(alpha = 0.7f),
+                            ),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Optimizar automáticamente al salir",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                text = "Pausa sondeos y libera RAM al abrir otras apps",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraTextMuted,
+                            )
+                        }
+                        Switch(
+                            checked = performanceConfig.autoOptimizeOnExit,
+                            onCheckedChange = onToggleAutoOptimizeOnExit,
+                            modifier = Modifier.testTag("auto_optimize_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = SonoraTextPrimary,
+                                checkedTrackColor = SonoraIndigoBadge.copy(alpha = 0.75f),
+                            ),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onOpenAppBatterySettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("app_battery_settings_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInNew,
+                            contentDescription = null,
+                            tint = SonoraTextPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Ajustes de batería (evitar cierre en juegos)",
+                            color = SonoraTextPrimary,
+                        )
                     }
                 }
             }

@@ -57,11 +57,19 @@ class PlaybackController(
     private var currentQueue: List<AudioTrack> = emptyList()
     private var currentSortOption: SortOption = SortOption.DATE_MODIFIED
     private var eqLoadedOnce = false
+    @Volatile private var isAppInForeground = true
+    @Volatile private var isGameModeEnabled = false
+    @Volatile private var isAutoOptimizeOnExit = true
+
+    val isLowPowerEffective: Boolean
+        get() = isGameModeEnabled || (isAutoOptimizeOnExit && !isAppInForeground)
 
     init {
         scope.launch {
             preferences.userPreferences.collect { prefs ->
                 currentSortOption = prefs.displayOptions.sortOption
+                isGameModeEnabled = prefs.performanceConfig.gameModeEnabled
+                isAutoOptimizeOnExit = prefs.performanceConfig.autoOptimizeOnExit
                 if (!eqLoadedOnce) {
                     eqLoadedOnce = true
                     SonoraEqEngine.applyConfig(prefs.eqConfig)
@@ -69,9 +77,21 @@ class PlaybackController(
                 _playbackState.update { state ->
                     state.copy(sleepTimer = state.sleepTimer.copy(fadeOutEnabled = prefs.sleepFadeOut))
                 }
+                ensureTickerState()
             }
         }
         connect()
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        if (isAppInForeground == inForeground) return
+        isAppInForeground = inForeground
+        if (!inForeground) {
+            flushListeningTime()
+        } else {
+            syncFromController()
+        }
+        ensureTickerState()
     }
 
     fun connect() {
@@ -99,8 +119,10 @@ class PlaybackController(
                 lastAccumulatedTickMs = System.currentTimeMillis()
             } else {
                 flushListeningTime()
+                lastAccumulatedTickMs = 0L
             }
             syncFromController()
+            ensureTickerState()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -139,42 +161,64 @@ class PlaybackController(
         }
     }
 
+    private fun ensureTickerState() {
+        val controller = mediaController
+        if (controller != null && controller.isPlaying) {
+            if (tickerJob?.isActive != true) {
+                startTicker()
+            }
+        } else {
+            tickerJob?.cancel()
+            tickerJob = null
+        }
+    }
+
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = scope.launch {
             while (true) {
-                val controller = mediaController
-                if (controller != null) {
-                    val isPlaying = controller.isPlaying
-                    val pos = controller.currentPosition.coerceAtLeast(0L)
-                    val dur = controller.duration.takeIf { it > 0L }
-                        ?: _playbackState.value.currentTrack?.durationMs
-                        ?: 0L
+                val controller = mediaController ?: break
+                val isPlaying = controller.isPlaying
+                if (!isPlaying) {
+                    flushListeningTime()
+                    lastAccumulatedTickMs = 0L
+                    _playbackState.update { it.copy(isPlaying = false) }
+                    break
+                }
 
+                val pos = controller.currentPosition.coerceAtLeast(0L)
+                val dur = controller.duration.takeIf { it > 0L }
+                    ?: _playbackState.value.currentTrack?.durationMs
+                    ?: 0L
+
+                val now = System.currentTimeMillis()
+                if (lastAccumulatedTickMs > 0L) {
+                    val delta = (now - lastAccumulatedTickMs).coerceIn(0L, 5000L)
+                    _sessionListenedMs.update { it + delta }
+                    pendingPersistMs += delta
+                    // Flush SQLite every 20s while playing (5× fewer disk writes during gaming)
+                    if (pendingPersistMs >= 20_000L) {
+                        flushListeningTime()
+                    }
+                }
+                lastAccumulatedTickMs = now
+
+                if (isAppInForeground) {
                     _playbackState.update { state ->
                         state.copy(
-                            isPlaying = isPlaying,
+                            isPlaying = true,
                             positionMs = pos,
                             durationMs = dur,
                         )
                     }
-
-                    if (isPlaying) {
-                        val now = System.currentTimeMillis()
-                        if (lastAccumulatedTickMs > 0L) {
-                            val delta = (now - lastAccumulatedTickMs).coerceIn(0L, 2000L)
-                            _sessionListenedMs.update { it + delta }
-                            pendingPersistMs += delta
-                            if (pendingPersistMs >= 4000L) {
-                                flushListeningTime()
-                            }
-                        }
-                        lastAccumulatedTickMs = now
-                    } else {
-                        lastAccumulatedTickMs = 0L
-                    }
                 }
-                delay(500L)
+
+                val intervalMs = when {
+                    !isAppInForeground -> 2_000L
+                    isGameModeEnabled -> 1_000L
+                    else -> 500L
+                }
+                delay(intervalMs)
             }
         }
     }
@@ -204,7 +248,7 @@ class PlaybackController(
         _playbackState.update { state ->
             state.copy(
                 currentTrack = track,
-                queue = currentQueue,
+                queue = if (state.queue === currentQueue) state.queue else currentQueue,
                 currentIndex = index,
                 isPlaying = controller.isPlaying,
                 positionMs = controller.currentPosition.coerceAtLeast(0L),

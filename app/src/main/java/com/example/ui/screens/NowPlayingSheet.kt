@@ -101,6 +101,7 @@ fun NowPlayingScreen(
     playback: PlaybackUiState,
     stats: ListeningStatsSummary,
     backgroundConfig: BackgroundConfig = BackgroundConfig(),
+    lowPowerMode: Boolean = false,
     onClose: () -> Unit,
     onToggleStyle: () -> Unit = {},
     onMinimizeBubble: () -> Unit,
@@ -132,7 +133,7 @@ fun NowPlayingScreen(
                 detectTapGestures { /* consume stray tap */ }
             },
     ) {
-        SonoraBackgroundLayer(config = backgroundConfig)
+        SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
 
         Column(
             modifier = Modifier
@@ -374,7 +375,7 @@ fun NowPlayingScreen(
             Spacer(modifier = Modifier.weight(0.5f))
 
             // Animated Ambient Waveform Bar
-            NowPlayingWaveStrip(isPlaying = playback.isPlaying)
+            NowPlayingWaveStrip(isPlaying = playback.isPlaying && !lowPowerMode)
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -552,13 +553,18 @@ fun NowPlayingScreen(
 
 @Composable
 private fun NowPlayingWaveStrip(isPlaying: Boolean) {
-    val infinite = rememberInfiniteTransition(label = "wave")
-    val phase by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-        label = "p",
-    )
+    val phase = if (isPlaying) {
+        val infinite = rememberInfiniteTransition(label = "wave")
+        val anim by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            label = "p",
+        )
+        anim
+    } else {
+        0f
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()

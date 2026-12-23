@@ -2,8 +2,10 @@ package com.example.playback
 
 import android.animation.ValueAnimator
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -66,14 +68,51 @@ class FloatingBubbleService : Service() {
     private var currentTrackId: String? = null
     private var isPlaying = false
     private var isExpanded = false
-    private var spinAnimator: ValueAnimator? = null
+    private var isScreenInteractive = true
+    private var isGameMode = false
     private var snapAnimator: ValueAnimator? = null
     private var currentAngle = 0f
+    private var lastSpinTickMs = 0L
 
     // Normalized position within safe visible bounds (0f..1f) so portrait <-> landscape never loses the bubble
     private var fractionX = 1.0f
     private var fractionY = 0.45f
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val spinRunnable = object : Runnable {
+        override fun run() {
+            val bubble = bubbleView ?: return
+            val speed = currentConfig.spinSpeed
+            if (!isPlaying || !isScreenInteractive || speed <= 0.01f) {
+                return
+            }
+            val now = System.currentTimeMillis()
+            val dt = if (lastSpinTickMs > 0L) (now - lastSpinTickMs).coerceIn(16L, 200L) else 50L
+            lastSpinTickMs = now
+            // Degrees per ms: 1 full turn takes (12_000 / speed) ms
+            val degPerMs = 360f / (12_000f / speed).coerceIn(2200f, 45_000f)
+            currentAngle = (currentAngle + degPerMs * dt) % 360f
+            bubble.setSpinAngle(currentAngle)
+            // Throttled low-FPS smooth spin: ~15 FPS in Game Mode, ~20 FPS normal (zero strain on games)
+            val frameDelayMs = if (isGameMode) 66L else 50L
+            mainHandler.postDelayed(this, frameDelayMs)
+        }
+    }
+
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    isScreenInteractive = false
+                    stopSpinLoop()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    isScreenInteractive = true
+                    startOrUpdateSpin()
+                }
+            }
+        }
+    }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -89,10 +128,18 @@ class FloatingBubbleService : Service() {
             return
         }
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        runCatching {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            registerReceiver(screenStateReceiver, filter)
+        }
         buildAndAttachOverlay()
 
         serviceScope.launch {
             app.preferences.userPreferences.collectLatest { prefs ->
+                isGameMode = prefs.performanceConfig.gameModeEnabled
                 applyBubbleConfig(prefs.bubbleConfig)
             }
         }
@@ -469,24 +516,19 @@ class FloatingBubbleService : Service() {
         }.getOrNull()
     }
 
+    private fun stopSpinLoop() {
+        mainHandler.removeCallbacks(spinRunnable)
+        lastSpinTickMs = 0L
+    }
+
     private fun startOrUpdateSpin() {
-        val bubble = bubbleView ?: return
+        stopSpinLoop()
         val speed = currentConfig.spinSpeed
-        spinAnimator?.cancel()
-        if (!isPlaying || speed <= 0.01f) {
+        if (!isPlaying || !isScreenInteractive || speed <= 0.01f) {
             return
         }
-        val durationMs = (12_000f / speed).toLong().coerceIn(2200L, 45_000L)
-        spinAnimator = ValueAnimator.ofFloat(currentAngle, currentAngle + 360f).apply {
-            duration = durationMs
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = android.view.animation.LinearInterpolator()
-            addUpdateListener { anim ->
-                currentAngle = (anim.animatedValue as Float) % 360f
-                bubble.setSpinAngle(currentAngle)
-            }
-            start()
-        }
+        lastSpinTickMs = System.currentTimeMillis()
+        mainHandler.post(spinRunnable)
     }
 
     private fun openMainApp() {
@@ -498,8 +540,9 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        stopSpinLoop()
+        runCatching { unregisterReceiver(screenStateReceiver) }
         mainHandler.removeCallbacksAndMessages(null)
-        spinAnimator?.cancel()
         snapAnimator?.cancel()
         serviceScope.cancel()
         rootContainer?.let { view ->
@@ -530,11 +573,11 @@ class FloatingBubbleService : Service() {
 }
 
 private class CircularBubbleView(context: Context) : View(context) {
-    private var albumBitmap: Bitmap? = null
-    private var shader: BitmapShader? = null
-    private val shaderMatrix = Matrix()
-
+    private var rawAlbumBitmap: Bitmap? = null
+    private var cachedCircleBitmap: Bitmap? = null
+    private var cachedArtSizePx: Int = 0
     private val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val drawMatrix = Matrix()
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#18211C")
         style = Paint.Style.FILL
@@ -565,6 +608,10 @@ private class CircularBubbleView(context: Context) : View(context) {
     private var spinAngle = 0f
     private var progress = 0f
 
+    init {
+        setLayerType(LAYER_TYPE_HARDWARE, null)
+    }
+
     private fun dpF(value: Float): Float = TypedValue.applyDimension(
         TypedValue.COMPLEX_UNIT_DIP,
         value,
@@ -572,10 +619,36 @@ private class CircularBubbleView(context: Context) : View(context) {
     )
 
     fun setAlbumBitmap(bmp: Bitmap?) {
-        albumBitmap = bmp
-        shader = bmp?.let { BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
-        imagePaint.shader = shader
+        rawAlbumBitmap = bmp
+        cachedCircleBitmap = null
+        cachedArtSizePx = 0
         invalidate()
+    }
+
+    private fun ensureCircularBitmap(diameterPx: Int): Bitmap? {
+        val src = rawAlbumBitmap ?: return null
+        if (diameterPx <= 1) return null
+        val existing = cachedCircleBitmap
+        if (existing != null && cachedArtSizePx == diameterPx && !existing.isRecycled) {
+            return existing
+        }
+        val out = Bitmap.createBitmap(diameterPx, diameterPx, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val sh = BitmapShader(src, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        val scale = diameterPx.toFloat() / min(src.width, src.height).toFloat()
+        val dx = (diameterPx - src.width * scale) / 2f
+        val dy = (diameterPx - src.height * scale) / 2f
+        val m = Matrix().apply {
+            setScale(scale, scale)
+            postTranslate(dx, dy)
+        }
+        sh.setLocalMatrix(m)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { shader = sh }
+        val r = diameterPx / 2f
+        c.drawCircle(r, r, r, p)
+        cachedCircleBitmap = out
+        cachedArtSizePx = diameterPx
+        return out
     }
 
     fun updateConfig(cfg: FloatingBubbleConfig) {
@@ -589,8 +662,10 @@ private class CircularBubbleView(context: Context) : View(context) {
     }
 
     fun setProgress(value: Float) {
-        progress = value.coerceIn(0f, 1f)
-        invalidate()
+        if (abs(value - progress) > 0.004f) {
+            progress = value.coerceIn(0f, 1f)
+            invalidate()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -605,25 +680,18 @@ private class CircularBubbleView(context: Context) : View(context) {
 
         val artRadius = (outerRadius - borderPx * 0.65f - dpF(1f)).coerceAtLeast(1f)
 
-        // Base dark circle behind album photo
         canvas.drawCircle(cx, cy, artRadius, bgPaint)
 
-        // Rotating real circular album photo
-        val bmp = albumBitmap
-        val sh = shader
-        if (bmp != null && sh != null) {
-            val scale = (artRadius * 2f) / min(bmp.width, bmp.height).toFloat()
-            val dx = cx - (bmp.width * scale) / 2f
-            val dy = cy - (bmp.height * scale) / 2f
-            shaderMatrix.reset()
-            shaderMatrix.setScale(scale, scale)
-            shaderMatrix.postTranslate(dx, dy)
-            sh.setLocalMatrix(shaderMatrix)
-
-            canvas.save()
-            canvas.rotate(spinAngle, cx, cy)
-            canvas.drawCircle(cx, cy, artRadius, imagePaint)
-            canvas.restore()
+        // Blit pre-masked circular bitmap with simple GPU-friendly rotation (zero per-frame shader math)
+        val artDiameter = (artRadius * 2f).toInt().coerceAtLeast(2)
+        val circleBmp = ensureCircularBitmap(artDiameter)
+        if (circleBmp != null) {
+            val half = circleBmp.width / 2f
+            drawMatrix.reset()
+            drawMatrix.postTranslate(-half, -half)
+            drawMatrix.postRotate(spinAngle)
+            drawMatrix.postTranslate(cx, cy)
+            canvas.drawBitmap(circleBmp, drawMatrix, imagePaint)
         }
 
         // Optional vinyl record center hole

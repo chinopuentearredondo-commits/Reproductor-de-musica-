@@ -1,21 +1,41 @@
 # Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep line numbers for cleaner crash stack traces
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+-keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Room Database entities, DAOs & generated impl
+-keep class * extends androidx.room.RoomDatabase
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep class com.example.data.db.** { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# App data models used in DataStore / JSON / UI state
+-keep class com.example.data.AudioTrack { *; }
+-keep class com.example.data.PlaylistSummary { *; }
+-keep class com.example.data.BackgroundPreset { *; }
+-keep class com.example.data.AppThemeStyle { *; }
+-keep class com.example.data.BubbleRingColor { *; }
+-keep class com.example.data.NowPlayingStyle { *; }
+-keep class com.example.data.SortOption { *; }
+-keep class com.example.data.ThumbnailStyle { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Media3 / ExoPlayer
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+
+# Firebase AI Logic & App Check
+-keep class com.google.firebase.** { *; }
+-keep class com.google.android.recaptcha.** { *; }
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.recaptcha.**
+
+# Coil image loading
+-keep class coil.** { *; }
+-dontwarn coil.**
+
+# Coroutines & DataStore
+-keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}
+-keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
+-dontwarn kotlinx.coroutines.**
+-dontwarn java.lang.invoke.**
