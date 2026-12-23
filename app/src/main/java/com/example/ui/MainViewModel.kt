@@ -61,6 +61,7 @@ data class DialogsState(
     val showAddToPlaylistSheet: List<String>? = null,
     val showThemePickerSheet: Boolean = false,
     val showSettingsSheet: Boolean = false,
+    val showLyricsSheet: Boolean = false,
 )
 
 class MainViewModel(
@@ -637,9 +638,13 @@ class MainViewModel(
         if (d.showContextMenu || d.showListOptionsSheet || d.showDisplaySettings ||
             d.showFolderPicker || d.showSleepTimerSheet || d.showCreatePlaylistDialog ||
             d.showRenamePlaylist != null || d.showAddToPlaylistSheet != null ||
-            d.showThemePickerSheet || d.showSettingsSheet
+            d.showThemePickerSheet || d.showSettingsSheet || d.showLyricsSheet
         ) {
             _dialogs.value = DialogsState()
+            return true
+        }
+        if (playbackState.value.isInAppBubbleVisible) {
+            playbackController.setInAppBubbleVisible(false)
             return true
         }
         if (playbackState.value.isNowPlayingOpen) {

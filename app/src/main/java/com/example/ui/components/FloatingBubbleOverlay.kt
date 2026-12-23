@@ -183,8 +183,9 @@ fun FloatingBubbleOverlay(
     modifier: Modifier = Modifier,
 ) {
     val visible = playback.isInAppBubbleVisible && playback.currentTrack != null
+    if (!visible) return
     AnimatedVisibility(
-        visible = visible,
+        visible = true,
         enter = fadeIn() + scaleIn(initialScale = 0.6f),
         exit = fadeOut() + scaleOut(targetScale = 0.6f),
         modifier = modifier.fillMaxSize(),

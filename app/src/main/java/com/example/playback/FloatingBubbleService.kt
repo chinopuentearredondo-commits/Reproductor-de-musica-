@@ -552,16 +552,33 @@ class FloatingBubbleService : Service() {
         super.onDestroy()
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val forceShow = intent?.getBooleanExtra(EXTRA_FORCE_SHOW, false) == true
+        if (appInForeground && !forceShow) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return START_NOT_STICKY
+    }
+
     companion object {
+        private const val EXTRA_FORCE_SHOW = "extra_force_show"
+
+        @Volatile
+        var appInForeground: Boolean = false
+
         fun canDrawOverlays(context: Context): Boolean {
             return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 Settings.canDrawOverlays(context)
             } else true
         }
 
-        fun show(context: Context) {
+        fun show(context: Context, force: Boolean = false) {
             if (!canDrawOverlays(context)) return
-            val intent = Intent(context, FloatingBubbleService::class.java)
+            if (appInForeground && !force) return
+            val intent = Intent(context, FloatingBubbleService::class.java).apply {
+                putExtra(EXTRA_FORCE_SHOW, force)
+            }
             runCatching { context.startService(intent) }
         }
 

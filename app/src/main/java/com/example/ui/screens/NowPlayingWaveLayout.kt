@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Schedule
@@ -115,6 +116,7 @@ import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.buildRgbMenuPalette
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.rememberAudioReactiveSnapshot
+import com.example.ui.components.rememberThrottledReactiveSnapshot
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfacePill
@@ -153,6 +155,7 @@ fun NowPlayingWaveLayout(
     onOpenEqualizer: () -> Unit,
     onOpenThemes: () -> Unit,
     onOpenSettings: () -> Unit = onOpenThemes,
+    onOpenLyrics: () -> Unit = {},
     onOpenAiTrackInsight: () -> Unit,
     onAddCurrentTrackToPlaylist: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -173,13 +176,18 @@ fun NowPlayingWaveLayout(
     val dragOffset = remember { Animatable(0f) }
     var showOverflowMenu by remember { mutableStateOf(false) }
 
-    // Real-time audio-reactive animation state (bass, mid, treble, volume, silence, beat)
+    // Full 60-120Hz state read strictly inside Canvas & graphicsLayer lambdas (zero full-screen recomposition!)
     val reactiveState = rememberAudioReactiveSnapshot(
         style = animatedThemeStyle,
         isPlaying = playback.isPlaying,
         lowPowerMode = lowPowerMode,
     )
-    val reactiveSnap = reactiveState.value
+    // Throttled ~18fps state for Compose UI chrome (RGB borders, pills, buttons)
+    val uiReactiveState = rememberThrottledReactiveSnapshot(
+        source = reactiveState,
+        style = animatedThemeStyle,
+    )
+    val reactiveSnap = uiReactiveState.value
     val rgb = remember(animatedThemeStyle, reactiveSnap) {
         buildRgbMenuPalette(animatedThemeStyle, reactiveSnap)
     }
@@ -191,12 +199,21 @@ fun NowPlayingWaveLayout(
         AudioReactiveEngine.setActiveTrack(track.id, duration)
     }
 
-    // Real audio waveform extracted from the file (fast sequential for OPUS/OGG + partial updates)
-    var waveformAmplitudes by remember(track.id) { mutableStateOf<FloatArray?>(null) }
-    var isWaveformRealFile by remember(track.id) { mutableStateOf(false) }
+    // Real audio waveform extracted from the file (frame-0 synchronous LRU peek + fast sequential decode)
+    val cachedWaveform = remember(track.id, track.contentUri, duration, track.fileSizeBytes) {
+        WaveformExtractor.peekMemoryCache(
+            trackId = track.id,
+            contentUri = track.contentUri,
+            durationMs = duration,
+            fileSizeBytes = track.fileSizeBytes,
+        )
+    }
+    var waveformAmplitudes by remember(track.id) { mutableStateOf(cachedWaveform) }
+    var isWaveformRealFile by remember(track.id) { mutableStateOf(cachedWaveform != null) }
     var waveformFailed by remember(track.id) { mutableStateOf(false) }
 
     LaunchedEffect(track.id, track.contentUri, track.durationMs, track.fileSizeBytes) {
+        if (isWaveformRealFile && waveformAmplitudes != null) return@LaunchedEffect
         waveformFailed = false
         isWaveformRealFile = false
         val result = WaveformExtractor.extractWaveform(
@@ -435,22 +452,22 @@ fun NowPlayingWaveLayout(
                     .testTag("wave_cover_swipe_area"),
                 contentAlignment = Alignment.Center,
             ) {
-                val bassScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !reactiveSnap.isSilent) {
-                    1f + reactiveSnap.beat * 0.022f
-                } else 1f
-
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(1.58f)
                         .graphicsLayer {
+                            val snap = reactiveState.value
+                            val bassScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !snap.isSilent) {
+                                1f + snap.beat * 0.022f
+                            } else 1f
                             translationX = dragOffset.value * 0.48f
                             rotationZ = (dragOffset.value / 180f) * 2.0f
                             scaleX = bassScale
                             scaleY = bassScale
                         }
                         .shadow(
-                            elevation = if (rgb.isActive) (16 + reactiveSnap.bass * 12).dp else 22.dp,
+                            elevation = 18.dp,
                             shape = RoundedCornerShape(24.dp),
                             ambientColor = if (rgb.isActive) rgb.primary else Color.Black,
                             spotColor = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
@@ -458,7 +475,7 @@ fun NowPlayingWaveLayout(
                         .then(
                             if (rgb.isActive) {
                                 Modifier.border(
-                                    width = (2.5f + reactiveSnap.beat * 1.5f).dp,
+                                    width = 2.5.dp,
                                     brush = coverBorderBrush,
                                     shape = RoundedCornerShape(24.dp),
                                 )
@@ -597,6 +614,14 @@ fun NowPlayingWaveLayout(
                             },
                         )
                         DropdownMenuItem(
+                            text = { Text("Letra sincronizada", color = SonoraTextPrimary) },
+                            leadingIcon = { Icon(Icons.Outlined.Lyrics, null, tint = accentColor) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenLyrics()
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text("Temas animados y fondos", color = SonoraTextPrimary) },
                             leadingIcon = { Icon(Icons.Outlined.Palette, null, tint = secondaryAccent) },
                             onClick = {
@@ -721,6 +746,22 @@ fun NowPlayingWaveLayout(
                             imageVector = if (playback.sleepTimer.isActive) Icons.Outlined.Bedtime else Icons.Outlined.Schedule,
                             contentDescription = null,
                             tint = if (playback.sleepTimer.isActive || rgb.isActive) accentColor else SonoraTextPrimary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    CompactActionPill(
+                        active = false,
+                        accentColor = accentColor,
+                        secondaryAccent = secondaryAccent,
+                        rgbActive = rgb.isActive,
+                        onClick = onOpenLyrics,
+                        contentDescription = "Letra sincronizada",
+                        testTag = "wave_lyrics_button",
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lyrics,
+                            contentDescription = null,
+                            tint = if (rgb.isActive) rgb.secondary else SonoraTextPrimary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -890,9 +931,6 @@ fun NowPlayingWaveLayout(
                     }
                 }
 
-                val playScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !reactiveSnap.isSilent) {
-                    1f + reactiveSnap.beat * 0.055f
-                } else 1f
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.94f),
@@ -903,11 +941,15 @@ fun NowPlayingWaveLayout(
                     modifier = Modifier
                         .size(72.dp)
                         .graphicsLayer {
+                            val snap = reactiveState.value
+                            val playScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !snap.isSilent) {
+                                1f + snap.beat * 0.055f
+                            } else 1f
                             scaleX = playScale
                             scaleY = playScale
                         }
                         .shadow(
-                            elevation = if (rgb.isActive) (16 + reactiveSnap.beat * 10).dp else 14.dp,
+                            elevation = 16.dp,
                             shape = CircleShape,
                             ambientColor = accentColor,
                             spotColor = secondaryAccent,

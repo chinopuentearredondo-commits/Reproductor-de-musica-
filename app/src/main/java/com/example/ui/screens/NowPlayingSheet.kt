@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
@@ -89,6 +90,7 @@ import com.example.ui.components.buildRgbMenuPalette
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
 import com.example.ui.components.rememberAudioReactiveSnapshot
+import com.example.ui.components.rememberThrottledReactiveSnapshot
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import com.example.ui.theme.SonoraAmberStar
@@ -113,6 +115,7 @@ fun NowPlayingScreen(
     onClose: () -> Unit,
     onToggleStyle: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
+    onOpenLyrics: () -> Unit = {},
     onMinimizeBubble: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenStats: () -> Unit,
@@ -138,7 +141,11 @@ fun NowPlayingScreen(
         isPlaying = playback.isPlaying,
         lowPowerMode = lowPowerMode,
     )
-    val reactiveSnap = reactiveState.value
+    val uiReactiveState = rememberThrottledReactiveSnapshot(
+        source = reactiveState,
+        style = animatedThemeStyle,
+    )
+    val reactiveSnap = uiReactiveState.value
     val rgb = remember(animatedThemeStyle, reactiveSnap) {
         buildRgbMenuPalette(animatedThemeStyle, reactiveSnap)
     }
@@ -195,6 +202,17 @@ fun NowPlayingScreen(
                 }
 
                 Row {
+                    IconButton(
+                        onClick = onOpenLyrics,
+                        modifier = Modifier.testTag("classic_lyrics_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lyrics,
+                            contentDescription = "Letra sincronizada",
+                            tint = if (rgb.isActive) rgb.primary else SonoraMintAccent,
+                            modifier = Modifier.size(23.dp),
+                        )
+                    }
                     IconButton(
                         onClick = onToggleStyle,
                         modifier = Modifier.testTag("classic_to_wave_toggle"),

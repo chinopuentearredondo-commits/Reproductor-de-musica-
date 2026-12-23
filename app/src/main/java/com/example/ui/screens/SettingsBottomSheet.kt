@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
@@ -98,6 +99,7 @@ fun SettingsBottomSheet(
     onOpenDisplaySettings: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenLyrics: () -> Unit = {},
     onToggleAutoBubble: (Boolean) -> Unit,
     onCustomizeBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
@@ -321,6 +323,17 @@ fun SettingsBottomSheet(
                                 onOpenSleepTimer()
                             },
                             testTag = "settings_sleep_row",
+                        )
+                        SettingsNavRow(
+                            icon = Icons.Outlined.Lyrics,
+                            title = "Letra sincronizada",
+                            subtitle = "Buscar, ver en tiempo real o importar archivo .lrc",
+                            accentTint = SonoraMintAccent,
+                            onClick = {
+                                onDismiss()
+                                onOpenLyrics()
+                            },
+                            testTag = "settings_lyrics_row",
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(

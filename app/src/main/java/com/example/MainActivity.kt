@@ -10,11 +10,13 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Rational
+import android.view.Display
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,9 +25,17 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,9 +67,11 @@ import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.MusicAiViewModel
 import com.example.ai.configureAppCheck
+import com.example.data.LyricsRepository
 import com.example.data.NavTab
 import com.example.data.NowPlayingStyle
 import com.example.data.PlaylistIoManager
+import com.example.data.TrackLyrics
 import com.example.playback.FloatingBubbleService
 import com.example.ui.MainViewModel
 import com.example.ui.components.DisplaySettingsDialog
@@ -76,6 +89,7 @@ import com.example.ui.screens.BubbleCustomizerBottomSheet
 import com.example.ui.screens.ControlStudioScreen
 import com.example.ui.screens.CreatePlaylistDialog
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.LyricsBottomSheet
 import com.example.ui.screens.MusicAiBottomSheet
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.NowPlayingWaveLayout
@@ -91,6 +105,7 @@ import com.example.ui.theme.SonoraBgForestTop
 import com.example.ui.theme.SonoraBgObsidian
 import com.example.ui.theme.SonoraTheme
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -111,6 +126,8 @@ class MainActivity : ComponentActivity() {
 
     private val inPipMode = mutableStateOf(false)
     private val hasOverlayPermissionState = mutableStateOf(false)
+    @Volatile
+    private var suppressAutoBubbleOnce = false
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -135,6 +152,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
+        requestPreferredHighRefreshRate()
         hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
 
         val filter = IntentFilter().apply {
@@ -169,10 +187,14 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         aiViewModel = aiViewModel,
                         hasOverlayPermission = hasOverlay,
+                        onSuppressAutoBubble = { suppressAutoBubbleOnce = true },
                         onRequestOverlayPermission = { openOverlayPermissionSettings() },
                         onLaunchSystemBubbleNow = {
+                            suppressAutoBubbleOnce = false
                             if (FloatingBubbleService.canDrawOverlays(this)) {
-                                FloatingBubbleService.show(this)
+                                sonoraApp.playbackController.setInAppBubbleVisible(false)
+                                FloatingBubbleService.appInForeground = false
+                                FloatingBubbleService.show(this, force = true)
                                 moveTaskToBack(true)
                             } else {
                                 openOverlayPermissionSettings()
@@ -185,23 +207,59 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestPreferredHighRefreshRate() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        runCatching {
+            val displayManager = getSystemService(DisplayManager::class.java) ?: return
+            val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: return
+            val currentMode = display.mode ?: return
+            val bestMode = display.supportedModes
+                .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate) {
+                val params = window.attributes
+                params.preferredDisplayModeId = bestMode.modeId
+                window.attributes = params
+            }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
+        FloatingBubbleService.appInForeground = true
+        suppressAutoBubbleOnce = false
         sonoraApp.playbackController.setAppInForeground(true)
+        sonoraApp.playbackController.setInAppBubbleVisible(false)
         hasOverlayPermissionState.value = FloatingBubbleService.canDrawOverlays(this)
-        // Hide external bubble once user is back inside the app
+        // Always hide external bubble once user is back inside the app
         FloatingBubbleService.hide(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        FloatingBubbleService.appInForeground = true
+        FloatingBubbleService.hide(this)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            FloatingBubbleService.appInForeground = true
+            FloatingBubbleService.hide(this)
+        }
     }
 
     override fun onStop() {
         super.onStop()
+        FloatingBubbleService.appInForeground = false
         sonoraApp.playbackController.setAppInForeground(false)
+        val shouldSuppress = suppressAutoBubbleOnce
         val autoBubble = viewModel.userPreferences.value.autoFloatingBubbleOnExit
         val isPlaying = viewModel.playbackState.value.isPlaying
         val hasTrack = viewModel.playbackState.value.currentTrack != null
         val isPip = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) isInPictureInPictureMode else false
 
-        if (autoBubble && hasTrack && isPlaying && !isPip && !isChangingConfigurations &&
+        if (!shouldSuppress && autoBubble && hasTrack && isPlaying && !isPip && !isChangingConfigurations &&
             FloatingBubbleService.canDrawOverlays(this)
         ) {
             FloatingBubbleService.show(this)
@@ -210,12 +268,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (suppressAutoBubbleOnce) return
         val autoBubble = viewModel.userPreferences.value.autoFloatingBubbleOnExit
         val hasTrack = viewModel.playbackState.value.currentTrack != null
         val isPlaying = viewModel.playbackState.value.isPlaying
 
         if (autoBubble && hasTrack && isPlaying) {
             if (FloatingBubbleService.canDrawOverlays(this)) {
+                FloatingBubbleService.appInForeground = false
                 FloatingBubbleService.show(this)
             } else if (viewModel.userPreferences.value.bubbleConfig.usePipFallback &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -295,6 +355,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openOverlayPermissionSettings() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            suppressAutoBubbleOnce = true
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:$packageName"),
@@ -339,11 +400,13 @@ private fun SonoraMainRoot(
     viewModel: MainViewModel,
     aiViewModel: MusicAiViewModel,
     hasOverlayPermission: Boolean,
+    onSuppressAutoBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onLaunchSystemBubbleNow: () -> Unit,
     onPinLauncherShortcut: (String) -> Boolean,
 ) {
     val context = LocalContext.current
+    val uiScope = rememberCoroutineScope()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val header by viewModel.libraryHeader.collectAsStateWithLifecycle()
     val visibleTracks by viewModel.visibleLibraryTracks.collectAsStateWithLifecycle()
@@ -367,6 +430,7 @@ private fun SonoraMainRoot(
     var showAiSheet by remember { mutableStateOf(false) }
     var showBubbleCustomizer by remember { mutableStateOf(false) }
     var pendingExportText by remember { mutableStateOf<String?>(null) }
+    var externalImportedLyrics by remember { mutableStateOf<TrackLyrics?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     var requestedInitialPerm by remember { mutableStateOf(false) }
@@ -475,7 +539,27 @@ private fun SonoraMainRoot(
         }
     }
 
+    val importLrcLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        val track = playback.currentTrack ?: return@rememberLauncherForActivityResult
+        uiScope.launch {
+            val imported = LyricsRepository.importLocalLrc(context, uri, track)
+            if (imported != null) {
+                externalImportedLyrics = imported
+                viewModel.showMessage(
+                    if (imported.isSynced) "Letra sincronizada importada (.lrc)"
+                    else "Letra de texto importada",
+                )
+            } else {
+                viewModel.showMessage("No se pudo leer el archivo de letra")
+            }
+        }
+    }
+
     val launchBackgroundPicker: () -> Unit = {
+        onSuppressAutoBubble()
         backgroundPhotoPicker.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
         )
@@ -508,160 +592,185 @@ private fun SonoraMainRoot(
                     .padding(innerPadding)
                     .windowInsetsPadding(WindowInsets.statusBars),
             ) {
-                when (selectedTab) {
-                    NavTab.LIBRARY -> {
-                        LibraryScreen(
-                            header = header,
-                            tracks = visibleTracks,
-                            allRawTracks = allRawTracks,
-                            folders = folders,
-                            displayOptions = prefs.displayOptions,
-                            playback = playback,
-                            hasPermission = hasPermission,
-                            isSelectionMode = isSelectionMode,
-                            selectedTrackIds = selectedTrackIds,
-                            onBackToCategories = { viewModel.navigateLibraryCategories() },
-                            onOpenMode = { mode, title -> viewModel.openLibraryMode(mode, title) },
-                            onOpenAllSongs = { viewModel.openAllSongs() },
-                            onOpenFolder = { viewModel.openFolderFilter(it) },
-                            onOpenAlbum = { viewModel.openAlbumFilter(it) },
-                            onOpenArtist = { viewModel.openArtistFilter(it) },
-                            onOpenFormat = { viewModel.openFormatFilter(it) },
-                            onOpenRated = { viewModel.openRatedSongs() },
-                            onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
-                            onRemoveFromActivePlaylist = { plId, trackId ->
-                                viewModel.removeTrackFromPlaylist(plId, trackId)
-                            },
-                            onTrackClick = { track ->
-                                if (isSelectionMode) {
-                                    viewModel.toggleTrackSelected(track.id)
-                                } else {
-                                    viewModel.playTrackFromList(visibleTracks, track)
-                                }
-                            },
-                            onShufflePlay = { viewModel.playShuffled(visibleTracks) },
-                            onPlayAll = {
-                                if (visibleTracks.isNotEmpty()) {
-                                    viewModel.playTrackFromList(visibleTracks, visibleTracks.first())
-                                }
-                            },
-                            onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
-                            onToggleSelectionMode = { viewModel.toggleSelectionMode(it) },
-                            onSelectAll = { viewModel.selectAllVisible() },
-                            onEnqueueSelected = { viewModel.enqueueSelectedTracks() },
-                            onAddSelectedToPlaylist = {
-                                val ids = selectedTrackIds.toList()
-                                if (ids.isNotEmpty()) {
-                                    viewModel.updateDialogs { it.copy(showAddToPlaylistSheet = ids) }
-                                }
-                            },
-                            onOpenContextMenu = { viewModel.updateDialogs { it.copy(showContextMenu = true) } },
-                            onOpenAiAssistant = { showAiSheet = true },
-                            onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
-                            onRequestPermission = launchAudioPermission,
-                            onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
-                            onCreateDemoTracks = { viewModel.createDemoTracks() },
-                            onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
-                        )
-                    }
+                AnimatedContent(
+                    targetState = selectedTab,
+                    transitionSpec = {
+                        val goingForward = targetState.ordinal > initialState.ordinal
+                        val enterSpec = slideInHorizontally(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            initialOffsetX = { fullWidth -> if (goingForward) fullWidth / 5 else -fullWidth / 5 },
+                        ) + fadeIn(tween(180, easing = FastOutSlowInEasing))
+                        val exitSpec = slideOutHorizontally(
+                            animationSpec = tween(190, easing = FastOutSlowInEasing),
+                            targetOffsetX = { fullWidth -> if (goingForward) -fullWidth / 6 else fullWidth / 6 },
+                        ) + fadeOut(tween(150, easing = FastOutSlowInEasing))
+                        enterSpec togetherWith exitSpec
+                    },
+                    label = "main_tab_transition",
+                ) { tab ->
+                    when (tab) {
+                        NavTab.LIBRARY -> {
+                            LibraryScreen(
+                                header = header,
+                                tracks = visibleTracks,
+                                allRawTracks = allRawTracks,
+                                folders = folders,
+                                displayOptions = prefs.displayOptions,
+                                playback = playback,
+                                hasPermission = hasPermission,
+                                isSelectionMode = isSelectionMode,
+                                selectedTrackIds = selectedTrackIds,
+                                onBackToCategories = { viewModel.navigateLibraryCategories() },
+                                onOpenMode = { mode, title -> viewModel.openLibraryMode(mode, title) },
+                                onOpenAllSongs = { viewModel.openAllSongs() },
+                                onOpenFolder = { viewModel.openFolderFilter(it) },
+                                onOpenAlbum = { viewModel.openAlbumFilter(it) },
+                                onOpenArtist = { viewModel.openArtistFilter(it) },
+                                onOpenFormat = { viewModel.openFormatFilter(it) },
+                                onOpenRated = { viewModel.openRatedSongs() },
+                                onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
+                                onRemoveFromActivePlaylist = { plId, trackId ->
+                                    viewModel.removeTrackFromPlaylist(plId, trackId)
+                                },
+                                onTrackClick = { track ->
+                                    if (isSelectionMode) {
+                                        viewModel.toggleTrackSelected(track.id)
+                                    } else {
+                                        viewModel.playTrackFromList(visibleTracks, track)
+                                    }
+                                },
+                                onShufflePlay = { viewModel.playShuffled(visibleTracks) },
+                                onPlayAll = {
+                                    if (visibleTracks.isNotEmpty()) {
+                                        viewModel.playTrackFromList(visibleTracks, visibleTracks.first())
+                                    }
+                                },
+                                onOpenSearch = { viewModel.selectTab(NavTab.SEARCH) },
+                                onToggleSelectionMode = { viewModel.toggleSelectionMode(it) },
+                                onSelectAll = { viewModel.selectAllVisible() },
+                                onEnqueueSelected = { viewModel.enqueueSelectedTracks() },
+                                onAddSelectedToPlaylist = {
+                                    val ids = selectedTrackIds.toList()
+                                    if (ids.isNotEmpty()) {
+                                        viewModel.updateDialogs { it.copy(showAddToPlaylistSheet = ids) }
+                                    }
+                                },
+                                onOpenContextMenu = { viewModel.updateDialogs { it.copy(showContextMenu = true) } },
+                                onOpenAiAssistant = { showAiSheet = true },
+                                onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
+                                onRequestPermission = {
+                                    onSuppressAutoBubble()
+                                    launchAudioPermission()
+                                },
+                                onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
+                                onCreateDemoTracks = { viewModel.createDemoTracks() },
+                                onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
+                            )
+                        }
 
-                    NavTab.CONTROL -> {
-                        ControlStudioScreen(
-                            stats = stats,
-                            allTracks = allRawTracks,
-                            playback = playback,
-                            equalizer = equalizer,
-                            autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
-                            bubbleConfig = prefs.bubbleConfig,
-                            currentThemeStyle = prefs.appThemeStyle,
-                            performanceConfig = prefs.performanceConfig,
-                            hasOverlayPermission = hasOverlayPermission,
-                            onSelectThemeStyle = { viewModel.setAppThemeStyle(it) },
-                            onOpenThemesSheet = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
-                            onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
-                            onToggleGameMode = { viewModel.setGameModeEnabled(it) },
-                            onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
-                            onOpenAppBatterySettings = {
-                                val intent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:${context.packageName}"),
-                                )
-                                runCatching { context.startActivity(intent) }
-                            },
-                            onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
-                            onCustomizeBubble = { showBubbleCustomizer = true },
-                            onRequestOverlayPermission = onRequestOverlayPermission,
-                            onLaunchSystemBubbleNow = onLaunchSystemBubbleNow,
-                            onMinimizeInAppBubble = {
-                                viewModel.playbackController.setInAppBubbleVisible(true)
-                            },
-                            onStartSleepTimer = { viewModel.playbackController.startSleepTimerMinutes(it) },
-                            onSleepEndOfTrack = { viewModel.playbackController.setSleepTimerEndOfTrack() },
-                            onCancelSleepTimer = { viewModel.playbackController.cancelSleepTimer() },
-                            onToggleSleepFadeOut = { viewModel.playbackController.setSleepFadeOut(it) },
-                            onResetStats = { viewModel.resetListeningStats() },
-                            onToggleEq = { viewModel.playbackController.setEqualizerEnabled(it) },
-                            onSetEqBand = { idx, level -> viewModel.playbackController.setEqualizerBandLevel(idx, level) },
-                            onSetEqBassBoost = { viewModel.playbackController.setEqualizerBassBoost(it) },
-                            onSetEqPreampDb = { viewModel.playbackController.setEqualizerPreampDb(it) },
-                            onSetEqVirtualizer = { viewModel.playbackController.setEqualizerVirtualizer(it) },
-                            onSelectEqPreset = { viewModel.playbackController.applyEqualizerPreset(it) },
-                            onResetEq = { viewModel.playbackController.resetEqualizer() },
-                            onOpenAiAssistant = { showAiSheet = true },
-                            onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
-                        )
-                    }
+                        NavTab.CONTROL -> {
+                            ControlStudioScreen(
+                                stats = stats,
+                                allTracks = allRawTracks,
+                                playback = playback,
+                                equalizer = equalizer,
+                                autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
+                                bubbleConfig = prefs.bubbleConfig,
+                                currentThemeStyle = prefs.appThemeStyle,
+                                performanceConfig = prefs.performanceConfig,
+                                hasOverlayPermission = hasOverlayPermission,
+                                onSelectThemeStyle = { viewModel.setAppThemeStyle(it) },
+                                onOpenThemesSheet = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
+                                onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
+                                onToggleGameMode = { viewModel.setGameModeEnabled(it) },
+                                onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
+                                onOpenAppBatterySettings = {
+                                    onSuppressAutoBubble()
+                                    val intent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                        Uri.parse("package:${context.packageName}"),
+                                    )
+                                    runCatching { context.startActivity(intent) }
+                                },
+                                onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
+                                onCustomizeBubble = { showBubbleCustomizer = true },
+                                onRequestOverlayPermission = onRequestOverlayPermission,
+                                onLaunchSystemBubbleNow = onLaunchSystemBubbleNow,
+                                onMinimizeInAppBubble = {
+                                    viewModel.playbackController.setInAppBubbleVisible(true)
+                                },
+                                onStartSleepTimer = { viewModel.playbackController.startSleepTimerMinutes(it) },
+                                onSleepEndOfTrack = { viewModel.playbackController.setSleepTimerEndOfTrack() },
+                                onCancelSleepTimer = { viewModel.playbackController.cancelSleepTimer() },
+                                onToggleSleepFadeOut = { viewModel.playbackController.setSleepFadeOut(it) },
+                                onResetStats = { viewModel.resetListeningStats() },
+                                onToggleEq = { viewModel.playbackController.setEqualizerEnabled(it) },
+                                onSetEqBand = { idx, level -> viewModel.playbackController.setEqualizerBandLevel(idx, level) },
+                                onSetEqBassBoost = { viewModel.playbackController.setEqualizerBassBoost(it) },
+                                onSetEqPreampDb = { viewModel.playbackController.setEqualizerPreampDb(it) },
+                                onSetEqVirtualizer = { viewModel.playbackController.setEqualizerVirtualizer(it) },
+                                onSelectEqPreset = { viewModel.playbackController.applyEqualizerPreset(it) },
+                                onResetEq = { viewModel.playbackController.resetEqualizer() },
+                                onOpenAiAssistant = { showAiSheet = true },
+                                onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
+                            )
+                        }
 
-                    NavTab.SEARCH -> {
-                        SearchScreen(
-                            query = searchQuery,
-                            formatFilter = searchFormat,
-                            availableFormats = availableFormats,
-                            results = searchResults,
-                            displayOptions = prefs.displayOptions,
-                            playback = playback,
-                            onQueryChange = { viewModel.updateSearchQuery(it) },
-                            onSelectFormat = { viewModel.setSearchFormatFilter(it) },
-                            onTrackClick = { track ->
-                                viewModel.playTrackFromList(searchResults, track)
-                            },
-                        )
-                    }
+                        NavTab.SEARCH -> {
+                            SearchScreen(
+                                query = searchQuery,
+                                formatFilter = searchFormat,
+                                availableFormats = availableFormats,
+                                results = searchResults,
+                                displayOptions = prefs.displayOptions,
+                                playback = playback,
+                                onQueryChange = { viewModel.updateSearchQuery(it) },
+                                onSelectFormat = { viewModel.setSearchFormatFilter(it) },
+                                onTrackClick = { track ->
+                                    viewModel.playTrackFromList(searchResults, track)
+                                },
+                            )
+                        }
 
-                    NavTab.QUEUE -> {
-                        QueuePlaylistsScreen(
-                            playback = playback,
-                            playlists = playlists,
-                            mostPlayedCount = mostPlayedTracks.size,
-                            displayOptions = prefs.displayOptions,
-                            onPlayQueueIndex = { viewModel.playbackController.playTrackAtQueueIndex(it) },
-                            onRemoveFromQueue = { viewModel.playbackController.removeTrackFromQueue(it) },
-                            onClearQueue = { viewModel.playbackController.clearQueue() },
-                            onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
-                            onCreatePlaylist = { viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = true) } },
-                            onImportPlaylists = {
-                                importPlaylistLauncher.launch(
-                                    arrayOf("application/json", "audio/x-mpegurl", "audio/mpegurl", "text/plain", "*/*"),
-                                )
-                            },
-                            onExportAllPlaylists = {
-                                pendingExportText = PlaylistIoManager.buildAllPlaylistsJson(playlists, allRawTracks)
-                                exportJsonLauncher.launch("music3000_listas.json")
-                            },
-                            onOpenPlaylist = { viewModel.openPlaylist(it) },
-                            onRenamePlaylist = { pl ->
-                                viewModel.updateDialogs { it.copy(showRenamePlaylist = pl) }
-                            },
-                            onExportPlaylistJson = { pl ->
-                                pendingExportText = PlaylistIoManager.buildPlaylistJson(pl, allRawTracks)
-                                exportJsonLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.json")
-                            },
-                            onExportPlaylistM3u = { pl ->
-                                pendingExportText = PlaylistIoManager.buildPlaylistM3u(pl, allRawTracks)
-                                exportM3uLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.m3u8")
-                            },
-                            onDeletePlaylist = { viewModel.deletePlaylist(it) },
-                        )
+                        NavTab.QUEUE -> {
+                            QueuePlaylistsScreen(
+                                playback = playback,
+                                playlists = playlists,
+                                mostPlayedCount = mostPlayedTracks.size,
+                                displayOptions = prefs.displayOptions,
+                                onPlayQueueIndex = { viewModel.playbackController.playTrackAtQueueIndex(it) },
+                                onRemoveFromQueue = { viewModel.playbackController.removeTrackFromQueue(it) },
+                                onClearQueue = { viewModel.playbackController.clearQueue() },
+                                onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
+                                onCreatePlaylist = { viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = true) } },
+                                onImportPlaylists = {
+                                    onSuppressAutoBubble()
+                                    importPlaylistLauncher.launch(
+                                        arrayOf("application/json", "audio/x-mpegurl", "audio/mpegurl", "text/plain", "*/*"),
+                                    )
+                                },
+                                onExportAllPlaylists = {
+                                    onSuppressAutoBubble()
+                                    pendingExportText = PlaylistIoManager.buildAllPlaylistsJson(playlists, allRawTracks)
+                                    exportJsonLauncher.launch("music3000_listas.json")
+                                },
+                                onOpenPlaylist = { viewModel.openPlaylist(it) },
+                                onRenamePlaylist = { pl ->
+                                    viewModel.updateDialogs { it.copy(showRenamePlaylist = pl) }
+                                },
+                                onExportPlaylistJson = { pl ->
+                                    onSuppressAutoBubble()
+                                    pendingExportText = PlaylistIoManager.buildPlaylistJson(pl, allRawTracks)
+                                    exportJsonLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.json")
+                                },
+                                onExportPlaylistM3u = { pl ->
+                                    onSuppressAutoBubble()
+                                    pendingExportText = PlaylistIoManager.buildPlaylistM3u(pl, allRawTracks)
+                                    exportM3uLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.m3u8")
+                                },
+                                onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                            )
+                        }
                     }
                 }
 
@@ -681,7 +790,10 @@ private fun SonoraMainRoot(
                     }
                     SonoraBottomNavBar(
                         selectedTab = selectedTab,
-                        onSelectTab = { viewModel.selectTab(it) },
+                        onSelectTab = { tab ->
+                            viewModel.playbackController.setInAppBubbleVisible(false)
+                            viewModel.selectTab(tab)
+                        },
                     )
                 }
 
@@ -701,8 +813,14 @@ private fun SonoraMainRoot(
         // Full-screen Now Playing view (switches between Classic and Wave layout)
         AnimatedVisibility(
             visible = playback.isNowPlayingOpen && playback.currentTrack != null,
-            enter = slideInVertically(initialOffsetY = { it }),
-            exit = slideOutVertically(targetOffsetY = { it }),
+            enter = slideInVertically(
+                animationSpec = tween(240, easing = FastOutSlowInEasing),
+                initialOffsetY = { it / 2 },
+            ) + fadeIn(tween(200, easing = FastOutSlowInEasing)),
+            exit = slideOutVertically(
+                animationSpec = tween(210, easing = FastOutSlowInEasing),
+                targetOffsetY = { it / 2 },
+            ) + fadeOut(tween(160, easing = FastOutSlowInEasing)),
         ) {
             if (prefs.nowPlayingStyle == NowPlayingStyle.COMPACT_WAVE) {
                 NowPlayingWaveLayout(
@@ -711,7 +829,10 @@ private fun SonoraMainRoot(
                     animatedThemeStyle = prefs.animatedThemeStyle,
                     selectedTab = selectedTab,
                     lowPowerMode = isLowPowerMode,
-                    onSelectTab = { viewModel.selectTab(it) },
+                    onSelectTab = { tab ->
+                        viewModel.playbackController.setInAppBubbleVisible(false)
+                        viewModel.selectTab(tab)
+                    },
                     onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                     onToggleStyle = { viewModel.toggleNowPlayingStyle() },
                     onMinimizeBubble = {
@@ -728,6 +849,7 @@ private fun SonoraMainRoot(
                     },
                     onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
                     onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
+                    onOpenLyrics = { viewModel.updateDialogs { it.copy(showLyricsSheet = true) } },
                     onOpenAiTrackInsight = {
                         playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
                         showAiSheet = true
@@ -755,6 +877,7 @@ private fun SonoraMainRoot(
                     onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                     onToggleStyle = { viewModel.toggleNowPlayingStyle() },
                     onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
+                    onOpenLyrics = { viewModel.updateDialogs { it.copy(showLyricsSheet = true) } },
                     onMinimizeBubble = {
                         if (hasOverlayPermission) {
                             onLaunchSystemBubbleNow()
@@ -825,9 +948,15 @@ private fun SonoraMainRoot(
             FolderPickerSheet(
                 folders = folders,
                 onToggleFolder = { path, enabled -> viewModel.toggleFolderEnabled(path, enabled) },
-                onAddSafFolder = { safFolderLauncher.launch(null) },
+                onAddSafFolder = {
+                    onSuppressAutoBubble()
+                    safFolderLauncher.launch(null)
+                },
                 onRemoveSafFolder = { viewModel.removeSafFolder(it) },
-                onImportAudioFiles = { importAudioLauncher.launch(arrayOf("audio/*")) },
+                onImportAudioFiles = {
+                    onSuppressAutoBubble()
+                    importAudioLauncher.launch(arrayOf("audio/*"))
+                },
                 onCreateDemoTracks = { viewModel.createDemoTracks() },
                 onDismiss = { viewModel.updateDialogs { it.copy(showFolderPicker = false) } },
             )
@@ -904,12 +1033,20 @@ private fun SonoraMainRoot(
                 onOpenSleepTimer = {
                     viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) }
                 },
+                onOpenLyrics = {
+                    if (playback.currentTrack != null) {
+                        viewModel.updateDialogs { it.copy(showLyricsSheet = true) }
+                    } else {
+                        viewModel.showMessage("Reproduce una canción primero para ver su letra")
+                    }
+                },
                 onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
                 onCustomizeBubble = { showBubbleCustomizer = true },
                 onRequestOverlayPermission = onRequestOverlayPermission,
                 onToggleGameMode = { viewModel.setGameModeEnabled(it) },
                 onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
                 onOpenAppBatterySettings = {
+                    onSuppressAutoBubble()
                     val intent = Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.parse("package:${context.packageName}"),
@@ -927,6 +1064,23 @@ private fun SonoraMainRoot(
                 onOpenAiAssistant = { showAiSheet = true },
                 onDismiss = { viewModel.updateDialogs { it.copy(showSettingsSheet = false) } },
             )
+        }
+
+        if (dialogs.showLyricsSheet) {
+            playback.currentTrack?.let { currentTrack ->
+                LyricsBottomSheet(
+                    track = currentTrack,
+                    positionMs = playback.positionMs,
+                    externalLyrics = externalImportedLyrics,
+                    onConsumeExternalLyrics = { externalImportedLyrics = null },
+                    onSeekTo = { viewModel.playbackController.seekTo(it) },
+                    onImportLocalLrc = {
+                        onSuppressAutoBubble()
+                        importLrcLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+                    },
+                    onDismiss = { viewModel.updateDialogs { it.copy(showLyricsSheet = false) } },
+                )
+            }
         }
 
         dialogs.showAddToPlaylistSheet?.let { trackIds ->

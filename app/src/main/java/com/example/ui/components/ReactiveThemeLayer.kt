@@ -188,6 +188,40 @@ fun rememberAudioReactiveSnapshot(
 }
 
 /**
+ * Throttles reactive snapshot updates for Compose UI chrome (RGB borders, pills, buttons)
+ * so parent screens only recompose ~18fps (or when RGB hue/beat visibly shifts) while
+ * Canvas layers keep reading the full 60-120Hz source state inside onDraw with zero jank.
+ */
+@Composable
+fun rememberThrottledReactiveSnapshot(
+    source: State<AudioReactiveSnapshot>,
+    style: AnimatedThemeStyle,
+    minIntervalMs: Long = 55L,
+): State<AudioReactiveSnapshot> {
+    val throttled = remember { mutableStateOf(source.value) }
+    LaunchedEffect(source, style, minIntervalMs) {
+        if (style != AnimatedThemeStyle.RGB_FULL) {
+            throttled.value = AudioReactiveSnapshot()
+            return@LaunchedEffect
+        }
+        var lastEmitMs = 0L
+        while (true) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            val cur = source.value
+            val prev = throttled.value
+            val hueDelta = kotlin.math.abs(cur.hueDeg - prev.hueDeg)
+            val beatDelta = kotlin.math.abs(cur.beat - prev.beat)
+            if (now - lastEmitMs >= minIntervalMs && (hueDelta >= 2.2f || beatDelta >= 0.08f || cur.isSilent != prev.isSilent)) {
+                throttled.value = cur
+                lastEmitMs = now
+            }
+            kotlinx.coroutines.delay(minIntervalMs)
+        }
+    }
+    return throttled
+}
+
+/**
  * Full-screen atmospheric animated layer driven in real time by song bass, silence,
  * volume surges, and beat kicks.
  */
