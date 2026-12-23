@@ -95,4 +95,6 @@
     <string name="cd_open_external_link">Abrir enlace externo</string>
     <string name="cd_send_ytdlnis_audio">Enviar audio a YTDLnis</string>
     <string name="cd_send_ytdlnis_video">Enviar video a YTDLnis</string>
+    <string name="updates_title">Actualizaciones</string>
+    <string name="updates_play_safe_note">Se abre la página oficial de GitHub en tu navegador (sin instalar APKs dentro de la app).</string>
 </resources>

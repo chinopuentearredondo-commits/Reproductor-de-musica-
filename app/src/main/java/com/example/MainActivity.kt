@@ -72,6 +72,7 @@ import com.example.ai.configureAppCheck
 import com.example.connections.ConnectionsViewModel
 import com.example.connections.YtdlnisConnector
 import com.example.data.LyricsRepository
+import com.example.updates.UpdateViewModel
 import com.example.data.NavTab
 import com.example.data.NowPlayingStyle
 import com.example.data.PlaylistIoManager
@@ -132,6 +133,10 @@ class MainActivity : ComponentActivity() {
 
     private val connectionsViewModel: ConnectionsViewModel by viewModels {
         ConnectionsViewModel.Factory(appContext = applicationContext)
+    }
+
+    private val updateViewModel: UpdateViewModel by viewModels {
+        UpdateViewModel.Factory(appContext = applicationContext)
     }
 
     private val inPipMode = mutableStateOf(false)
@@ -198,6 +203,7 @@ class MainActivity : ComponentActivity() {
                         viewModel = viewModel,
                         aiViewModel = aiViewModel,
                         connectionsViewModel = connectionsViewModel,
+                        updateViewModel = updateViewModel,
                         hasOverlayPermission = hasOverlay,
                         onSuppressAutoBubble = { suppressAutoBubbleOnce = true },
                         onRequestOverlayPermission = { openOverlayPermissionSettings() },
@@ -419,6 +425,7 @@ private fun SonoraMainRoot(
     viewModel: MainViewModel,
     aiViewModel: MusicAiViewModel,
     connectionsViewModel: ConnectionsViewModel,
+    updateViewModel: UpdateViewModel,
     hasOverlayPermission: Boolean,
     onSuppressAutoBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
@@ -448,6 +455,7 @@ private fun SonoraMainRoot(
     val aiAssistantState by aiViewModel.assistantState.collectAsStateWithLifecycle()
     val aiPlaylistState by aiViewModel.playlistState.collectAsStateWithLifecycle()
     val connectionsState by connectionsViewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
     var showAiSheet by remember { mutableStateOf(false) }
     var showConnectionsScreen by remember { mutableStateOf(false) }
     var showBubbleCustomizer by remember { mutableStateOf(false) }
@@ -465,6 +473,12 @@ private fun SonoraMainRoot(
 
     LaunchedEffect(Unit) {
         connectionsViewModel.messages.collectLatest { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        updateViewModel.messages.collectLatest { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
@@ -924,6 +938,17 @@ private fun SonoraMainRoot(
                                         youtubeConnected = connectionsState.youtube.status == com.example.connections.OAuthStatus.CONNECTED,
                                         ytdlnisInstalled = connectionsState.ytdlnisInstalled,
                                         pendingSharedCount = if (connectionsState.pendingSharedLink != null) 1 else 0,
+                                        updateState = updateState,
+                                        onSaveUpdateRepo = { updateViewModel.saveGithubRepo(it) },
+                                        onCheckForUpdates = { updateViewModel.checkForUpdates(force = true) },
+                                        onToggleAutoUpdateCheck = { updateViewModel.setAutoCheckEnabled(it) },
+                                        onOpenUpdateRelease = { url ->
+                                            onSuppressAutoBubble()
+                                            updateViewModel.openReleasePage(context, url)
+                                        },
+                                        onCheckUpdatesIfDue = {
+                                            updateViewModel.checkIfDue(lowPowerMode = isLowPowerMode)
+                                        },
                                         onOpenFolders = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
                                         onRescanLibrary = { viewModel.rescanLibrary() },
                                         onOpenLyrics = {

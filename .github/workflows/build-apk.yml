@@ -36,47 +36,147 @@ jobs:
             chmod +x ./gradlew
           fi
 
-      - name: Preparar keystore de depuración para CI
-        run: |
-          if [ ! -f "debug.keystore" ]; then
-            keytool -genkey -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
-          fi
-
       - name: Preparar archivo .env de ejemplo
         run: |
           if [ ! -f ".env" ] && [ -f ".env.example" ]; then
             cp .env.example .env
           fi
 
-      - name: Compilar APK (Android 7.0+)
+      - name: Calcular versión monótona y detectar modo de firma
+        id: meta
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -f "./gradlew" ]; then
-            ./gradlew assembleDebug --no-daemon --stacktrace
+          VERSION_CODE=$((18 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="18.${GITHUB_RUN_NUMBER}"
+          TAG="v${VERSION_NAME}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$UPLOAD_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "build_mode=release" >> "$GITHUB_OUTPUT"
+            echo "Modo Release detectado: se firmará con la llave permanente de GitHub Secrets."
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            echo "build_mode=debug_fixed" >> "$GITHUB_OUTPUT"
+            echo "::warning::Secrets de Release no configurados (UPLOAD_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Se usará la llave fija debug.keystore.base64 del repositorio para NO cambiar la firma entre actualizaciones."
           fi
-          cp app/build/outputs/apk/debug/app-debug.apk Music-3000.apk
+
+      - name: Preparar keystore permanente (nunca generar llave aleatoria)
+        env:
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
+        run: |
+          if [ "$BUILD_MODE" = "release" ]; then
+            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks"
+            echo "Llave Release decodificada en my-upload-key.jks"
+          else
+            if [ ! -f "debug.keystore.base64" ]; then
+              echo "::error::No se encontró debug.keystore.base64 y faltan los Secrets de Release. Se detiene la compilación para evitar generar una firma aleatoria que rompa las actualizaciones."
+              exit 1
+            fi
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            echo "Llave fija decodificada desde debug.keystore.base64"
+          fi
+
+      - name: Compilar APK (Android 7.0+)
+        env:
+          BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
+          CI_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          CI_VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          CI_GITHUB_REPO: ${{ github.repository }}
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          GRADLE_CMD="gradle"
+          if [ -f "./gradlew" ]; then
+            GRADLE_CMD="./gradlew"
+          fi
+
+          if [ "$BUILD_MODE" = "release" ]; then
+            $GRADLE_CMD assembleRelease --no-daemon --stacktrace
+            cp app/build/outputs/apk/release/app-release.apk Music-3000.apk
+          else
+            $GRADLE_CMD assembleDebug --no-daemon --stacktrace
+            cp app/build/outputs/apk/debug/app-debug.apk Music-3000.apk
+          fi
+
+          sha256sum Music-3000.apk > Music-3000.apk.sha256
+          cat Music-3000.apk.sha256
+
+      - name: Verificar firma y publicar resumen
+        env:
+          BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+        run: |
+          APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
+          CERT_INFO="No disponible"
+          if [ -n "$APKSIGNER" ]; then
+            CERT_INFO="$("$APKSIGNER" verify --print-certs Music-3000.apk | head -n 6)"
+          fi
+          SHA256_LINE="$(cat Music-3000.apk.sha256)"
+
+          {
+            echo "## Resumen de compilación · Music 3000"
+            echo "- **Versión**: \`${VERSION_NAME}\` (\`versionCode = ${VERSION_CODE}\`)"
+            echo "- **Modo**: \`${BUILD_MODE}\`"
+            echo "- **SHA-256 APK**: \`${SHA256_LINE}\`"
+            echo ""
+            echo "### Huella del certificado de firma"
+            echo '```text'
+            echo "$CERT_INFO"
+            echo '```'
+            if [ "$BUILD_MODE" != "release" ]; then
+              echo ""
+              echo "> **Recomendado para evitar alertas de Play Protect**: configura \`UPLOAD_KEYSTORE_BASE64\`, \`STORE_PASSWORD\` y \`KEY_PASSWORD\` en *Settings → Secrets and variables → Actions* (consulta \`docs/ACTUALIZACIONES_GITHUB.md\`)."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Limpiar llaves temporales
+        if: always()
+        run: |
+          rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" debug.keystore
 
       - name: Publicar APK en Actions Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Music-3000-Android-APK
-          path: Music-3000.apk
+          path: |
+            Music-3000.apk
+            Music-3000.apk.sha256
           retention-days: 30
 
-      - name: Publicar APK descargable directo en Releases
+      - name: Publicar APK versionado en Releases
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
         run: |
-          TAG="latest"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" Music-3000.apk --clobber
+          SHA256_VAL="$(awk '{print $1}' Music-3000.apk.sha256)"
+          if [ "$BUILD_MODE" = "release" ]; then
+            MODE_LABEL="Release firmado (sin modo depuración)"
           else
-            gh release create "$TAG" Music-3000.apk \
-              --title "Music 3000 APK" \
-              --notes "APK compilado automáticamente desde GitHub Actions. Compatible con Android 7.0 (API 24) y versiones posteriores." \
+            MODE_LABEL="Firma fija temporal (agrega Secrets de Release para reducir alertas de Play Protect)"
+          fi
+          NOTES="Actualización automática de Music 3000 v${VERSION_NAME} (código ${VERSION_CODE}).
+
+- **Compilación**: ${MODE_LABEL}
+- **Compatibilidad**: Android 7.0 (API 24) o superior
+- **SHA-256**: \`${SHA256_VAL}\`
+
+> Instala este APK **encima** de tu versión anterior (no necesitas desinstalar mientras uses la misma llave de firma)."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" Music-3000.apk Music-3000.apk.sha256 --clobber
+          else
+            gh release create "$TAG" Music-3000.apk Music-3000.apk.sha256 \
+              --title "Music 3000 v${VERSION_NAME}" \
+              --notes "$NOTES" \
               --latest
           fi

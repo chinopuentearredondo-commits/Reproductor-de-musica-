@@ -79,9 +79,11 @@ import com.example.data.PerformanceConfig
 import com.example.data.PlaybackUiState
 import com.example.ui.components.CircularSpinningBubble
 import com.example.ui.components.SonoraCategoryBadge
+import com.example.ui.components.UpdateCheckerCard
 import com.example.ui.components.formatClockHms
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
+import com.example.updates.UpdateUiState
 import com.example.ui.theme.SonoraAmberStar
 import com.example.ui.theme.SonoraBgForestMid
 import com.example.ui.theme.SonoraCoralAlert
@@ -136,12 +138,21 @@ fun SettingsScreen(
     youtubeConnected: Boolean = false,
     ytdlnisInstalled: Boolean = false,
     pendingSharedCount: Int = 0,
+    updateState: UpdateUiState = UpdateUiState(),
+    onSaveUpdateRepo: (String) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
+    onToggleAutoUpdateCheck: (Boolean) -> Unit = {},
+    onOpenUpdateRelease: (String) -> Unit = {},
+    onCheckUpdatesIfDue: () -> Unit = {},
     onOpenFolders: () -> Unit,
     onRescanLibrary: () -> Unit,
     onOpenLyrics: () -> Unit,
     onOpenDisplaySettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        onCheckUpdatesIfDue()
+    }
     var customMinutesInput by remember { mutableStateOf("20") }
     val sleep = playback.sleepTimer
 
@@ -288,6 +299,17 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // 1c. ACTUALIZACIONES DESDE GITHUB
+        item {
+            UpdateCheckerCard(
+                state = updateState,
+                onSaveRepo = onSaveUpdateRepo,
+                onCheckNow = onCheckForUpdates,
+                onToggleAutoCheck = onToggleAutoUpdateCheck,
+                onOpenRelease = onOpenUpdateRelease,
+            )
         }
 
         // 2. ESTILOS, TEMAS ANIMADOS Y FONDOS

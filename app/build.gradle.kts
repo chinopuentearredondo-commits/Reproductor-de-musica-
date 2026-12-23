@@ -16,8 +16,12 @@ android {
     applicationId = "com.aistudio.sonoraplayer.kqzmvp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 17
-    versionName = "17.0"
+    versionCode = 18
+    versionName = "18.0"
+    System.getenv("CI_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
+    System.getenv("CI_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
+    val ciGithubRepo = System.getenv("CI_GITHUB_REPO")?.trim()?.replace("\"", "").orEmpty()
+    buildConfigField("String", "GITHUB_REPO", "\"$ciGithubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -122,7 +126,7 @@ dependencies {
   // implementation(libs.androidx.credentials.play.services)
   // implementation(libs.googleid)
   implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  debugImplementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
