@@ -6,6 +6,8 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -39,18 +41,20 @@ data class WaveformResult(
 
 /**
  * Extracts real per-track audio loudness (RMS) envelopes directly from the audio file
- * using Android's MediaExtractor + MediaCodec. Requires zero extra permissions (no RECORD_AUDIO)
- * and zero new dependencies. Results are cached in a small LRU memory cache and compact
- * ~200-byte binary files in cacheDir/waveforms so each track is analyzed only once.
+ * using Android's MediaExtractor + MediaCodec with strict time budgets so OPUS, OGG, WebM,
+ * FLAC, WAV, AAC/M4A, and MP3 never hang or stall. Includes a ParcelFileDescriptor fallback
+ * for scoped-storage / MIUI URIs, plus a compact ~200-byte binary disk cache.
  */
 object WaveformExtractor {
-    private const val CACHE_VERSION: Byte = 2
+    private const val CACHE_VERSION: Byte = 3
     private const val CACHE_DIR_NAME = "waveforms"
     private const val DEFAULT_BUCKETS = 200
-    private const val MAX_SEQUENTIAL_DURATION_US = 45_000_000L // 45s -> full decode
-    private const val BUFFERS_PER_SAMPLED_BUCKET = 3 // ~60-90ms window per bucket
-    private const val MAX_DECODE_INPUT_ITERATIONS = 16_000
-    private const val MIN_POPULATED_BUCKETS_FOR_SEEK = 16
+    private const val MAX_SEQUENTIAL_DURATION_US = 180_000_000L // Up to 3 min -> fast sequential decode (100% reliable)
+    private const val SEEK_BUDGET_MS = 2_000L
+    private const val SEQUENTIAL_BUDGET_MS = 4_500L
+    private const val BUFFERS_PER_SAMPLED_BUCKET = 2
+    private const val MAX_DECODE_INPUT_ITERATIONS = 18_000
+    private const val MIN_POPULATED_BUCKETS_FOR_SEEK = 14
 
     private val memoryCache = LruCache<String, FloatArray>(32)
     private val extractSemaphore = Semaphore(1)
@@ -61,7 +65,10 @@ object WaveformExtractor {
         contentUri: String,
         durationMs: Long,
         fileSizeBytes: Long,
+        formatHint: String = "",
+        mimeTypeHint: String = "",
         bucketCount: Int = DEFAULT_BUCKETS,
+        onPartialResult: ((FloatArray) -> Unit)? = null,
     ): WaveformResult = withContext(Dispatchers.IO) {
         val safeBuckets = bucketCount.coerceIn(64, 320)
         val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, safeBuckets)
@@ -82,7 +89,6 @@ object WaveformExtractor {
         }
 
         extractSemaphore.withPermit {
-            // Re-check caches after waiting on permit
             synchronized(memoryCache) {
                 memoryCache.get(cacheKey)?.let { cached ->
                     return@withPermit WaveformResult(cached, isReal = true)
@@ -97,7 +103,15 @@ object WaveformExtractor {
 
             currentCoroutineContext().ensureActive()
             val extracted = runCatching {
-                decodeWaveformFromUri(appContext, contentUri, durationMs, safeBuckets)
+                decodeWaveformFromUri(
+                    context = appContext,
+                    contentUri = contentUri,
+                    fallbackDurationMs = durationMs,
+                    formatHint = formatHint,
+                    mimeTypeHint = mimeTypeHint,
+                    bucketCount = safeBuckets,
+                    onPartialResult = onPartialResult,
+                )
             }.getOrNull()
 
             if (extracted != null) {
@@ -107,28 +121,51 @@ object WaveformExtractor {
                 writeDiskCache(cacheFile, extracted)
                 WaveformResult(extracted, isReal = true)
             } else {
-                WaveformResult(FloatArray(safeBuckets) { 0.08f }, isReal = false)
+                // Signal failure cleanly so UI can switch to real-time live PCM recording
+                WaveformResult(FloatArray(safeBuckets) { 0f }, isReal = false)
             }
         }
+    }
+
+    private fun openExtractor(context: Context, uri: Uri): Pair<MediaExtractor, ParcelFileDescriptor?>? {
+        // Attempt 1: standard URI data source
+        runCatching {
+            val ex = MediaExtractor()
+            ex.setDataSource(context, uri, null)
+            if (ex.trackCount > 0) return ex to null
+            ex.release()
+        }
+        // Attempt 2: ParcelFileDescriptor fallback (fixes MIUI/Xiaomi/scoped-storage OPUS URIs)
+        runCatching {
+            val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: return null
+            val ex = MediaExtractor()
+            ex.setDataSource(pfd.fileDescriptor)
+            if (ex.trackCount > 0) return ex to pfd
+            ex.release()
+            pfd.close()
+        }
+        return null
     }
 
     private suspend fun decodeWaveformFromUri(
         context: Context,
         contentUri: String,
         fallbackDurationMs: Long,
+        formatHint: String,
+        mimeTypeHint: String,
         bucketCount: Int,
+        onPartialResult: ((FloatArray) -> Unit)?,
     ): FloatArray? {
         val uri = runCatching { Uri.parse(contentUri) }.getOrNull() ?: return null
-        val extractor = MediaExtractor()
+        val (extractor, pfd) = openExtractor(context, uri) ?: return null
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(context, uri, null)
             val audioTrackIndex = findAudioTrackIndex(extractor)
             if (audioTrackIndex < 0) return null
             extractor.selectTrack(audioTrackIndex)
 
             val format = extractor.getTrackFormat(audioTrackIndex)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            val mime = (format.getString(MediaFormat.KEY_MIME) ?: mimeTypeHint).lowercase()
             val durationUs = formatDurationUs(format, fallbackDurationMs)
             if (durationUs <= 0L) return null
 
@@ -145,7 +182,18 @@ object WaveformExtractor {
                 AudioFormat.ENCODING_PCM_16BIT
             }
 
-            val success = if (durationUs <= MAX_SEQUENTIAL_DURATION_US) {
+            // Ogg/Opus/WebM/FLAC/WAV often fail or stall on MediaExtractor seek+flush -> always decode sequentially!
+            val fmtLower = formatHint.lowercase()
+            val preferSequential = durationUs <= MAX_SEQUENTIAL_DURATION_US ||
+                mime.contains("opus") ||
+                mime.contains("ogg") ||
+                mime.contains("vorbis") ||
+                mime.contains("webm") ||
+                mime.contains("flac") ||
+                mime.contains("raw") ||
+                fmtLower in setOf("opus", "ogg", "oga", "webm", "flac", "wav", "mka")
+
+            val success = if (preferSequential) {
                 decodeSequential(
                     extractor = extractor,
                     codec = codec,
@@ -154,6 +202,7 @@ object WaveformExtractor {
                     initialPcmEncoding = initialPcmEncoding,
                     bucketSums = bucketSums,
                     bucketCounts = bucketCounts,
+                    onPartialResult = onPartialResult,
                 )
             } else {
                 val seekOk = decodeSampledBySeek(
@@ -168,11 +217,10 @@ object WaveformExtractor {
                 if (seekOk) {
                     true
                 } else {
-                    // Fallback to sequential decode for containers without reliable sync points
                     bucketSums.fill(0.0)
                     bucketCounts.fill(0L)
-                    codec.flush()
-                    extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    runCatching { codec.flush() }
+                    runCatching { extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC) }
                     decodeSequential(
                         extractor = extractor,
                         codec = codec,
@@ -181,6 +229,7 @@ object WaveformExtractor {
                         initialPcmEncoding = initialPcmEncoding,
                         bucketSums = bucketSums,
                         bucketCounts = bucketCounts,
+                        onPartialResult = onPartialResult,
                     )
                 }
             }
@@ -191,6 +240,7 @@ object WaveformExtractor {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
             runCatching { extractor.release() }
+            runCatching { pfd?.close() }
         }
     }
 
@@ -206,9 +256,14 @@ object WaveformExtractor {
         val info = MediaCodec.BufferInfo()
         var pcmEncoding = initialPcmEncoding
         var populatedBuckets = 0
+        var consecutiveMisses = 0
+        val startMs = SystemClock.elapsedRealtime()
 
         for (bucketIdx in 0 until bucketCount) {
             currentCoroutineContext().ensureActive()
+            if (SystemClock.elapsedRealtime() - startMs > SEEK_BUDGET_MS) break
+            if (consecutiveMisses >= 4 && populatedBuckets == 0) return false
+
             val targetUs = ((bucketIdx + 0.5) / bucketCount * durationUs).toLong()
                 .coerceIn(0L, (durationUs - 10_000L).coerceAtLeast(0L))
 
@@ -222,10 +277,10 @@ object WaveformExtractor {
             var localSum = 0.0
             var localCount = 0L
 
-            while (!outputDone && decodedFrames < BUFFERS_PER_SAMPLED_BUCKET && attempts < 24) {
+            while (!outputDone && decodedFrames < BUFFERS_PER_SAMPLED_BUCKET && attempts < 10) {
                 attempts++
                 if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(8_000L)
+                    val inIdx = codec.dequeueInputBuffer(3_500L)
                     if (inIdx >= 0) {
                         val inBuf = codec.getInputBuffer(inIdx)
                         if (inBuf != null) {
@@ -250,7 +305,7 @@ object WaveformExtractor {
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(info, 8_000L)
+                val outIdx = codec.dequeueOutputBuffer(info, 3_500L)
                 when {
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
@@ -281,6 +336,9 @@ object WaveformExtractor {
                 bucketSums[bucketIdx] += localSum
                 bucketCounts[bucketIdx] += localCount
                 populatedBuckets++
+                consecutiveMisses = 0
+            } else {
+                consecutiveMisses++
             }
         }
 
@@ -295,6 +353,7 @@ object WaveformExtractor {
         initialPcmEncoding: Int,
         bucketSums: DoubleArray,
         bucketCounts: LongArray,
+        onPartialResult: ((FloatArray) -> Unit)?,
     ): Boolean {
         val info = MediaCodec.BufferInfo()
         var pcmEncoding = initialPcmEncoding
@@ -302,15 +361,24 @@ object WaveformExtractor {
         var outputDone = false
         var iterations = 0
         var totalSamples = 0L
+        var lastPartialEmitMs = SystemClock.elapsedRealtime()
+        val startMs = lastPartialEmitMs
 
         while (!outputDone && iterations < MAX_DECODE_INPUT_ITERATIONS) {
-            if (iterations % 64 == 0) {
+            if (iterations % 48 == 0) {
                 currentCoroutineContext().ensureActive()
+                val nowMs = SystemClock.elapsedRealtime()
+                if (nowMs - startMs > SEQUENTIAL_BUDGET_MS) break
+                // Push partial real waveform smoothly every ~260ms so the user sees waves immediately
+                if (onPartialResult != null && totalSamples > 0L && nowMs - lastPartialEmitMs >= 260L) {
+                    lastPartialEmitMs = nowMs
+                    onPartialResult(buildNormalizedEnvelope(bucketSums, bucketCounts, bucketCount, fillMissing = false))
+                }
             }
             iterations++
 
             if (!inputDone) {
-                val inIdx = codec.dequeueInputBuffer(8_000L)
+                val inIdx = codec.dequeueInputBuffer(3_500L)
                 if (inIdx >= 0) {
                     val inBuf = codec.getInputBuffer(inIdx)
                     if (inBuf != null) {
@@ -335,7 +403,7 @@ object WaveformExtractor {
                 }
             }
 
-            val outIdx = codec.dequeueOutputBuffer(info, 8_000L)
+            val outIdx = codec.dequeueOutputBuffer(info, 3_500L)
             when {
                 outIdx >= 0 -> {
                     val outBuf = codec.getOutputBuffer(outIdx)
@@ -369,10 +437,6 @@ object WaveformExtractor {
         return totalSamples > 0L
     }
 
-    /**
-     * Sub-samples PCM buffer frames quickly to compute mean-square energy for the bucket.
-     * Supports 16-bit PCM (most common), 32-bit float PCM, and unsigned 8-bit PCM.
-     */
     private fun accumulateBufferEnergy(
         buffer: ByteBuffer,
         info: MediaCodec.BufferInfo,
@@ -390,7 +454,7 @@ object WaveformExtractor {
         when (pcmEncoding) {
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 val floatCount = duplicate.remaining() / 4
-                val stride = max(1, floatCount / 128)
+                val stride = max(1, floatCount / 64)
                 var i = 0
                 while (i < floatCount) {
                     val v = duplicate.getFloat(start + i * 4).toDouble().coerceIn(-1.0, 1.0)
@@ -402,7 +466,7 @@ object WaveformExtractor {
 
             AudioFormat.ENCODING_PCM_8BIT -> {
                 val byteCount = duplicate.remaining()
-                val stride = max(1, byteCount / 128)
+                val stride = max(1, byteCount / 64)
                 var i = 0
                 while (i < byteCount) {
                     val raw = duplicate.get(start + i).toInt() and 0xFF
@@ -414,9 +478,8 @@ object WaveformExtractor {
             }
 
             else -> {
-                // Default ENCODING_PCM_16BIT
                 val shortCount = duplicate.remaining() / 2
-                val stride = max(1, shortCount / 160)
+                val stride = max(1, shortCount / 80)
                 var i = 0
                 while (i < shortCount) {
                     val sample = duplicate.getShort(start + i * 2).toDouble() / 32768.0
@@ -434,6 +497,7 @@ object WaveformExtractor {
         bucketSums: DoubleArray,
         bucketCounts: LongArray,
         bucketCount: Int,
+        fillMissing: Boolean = true,
     ): FloatArray {
         val raw = FloatArray(bucketCount)
         val populated = BooleanArray(bucketCount)
@@ -447,58 +511,66 @@ object WaveformExtractor {
             }
         }
         if (!anyPopulated) {
-            return FloatArray(bucketCount) { 0.08f }
+            return FloatArray(bucketCount) { 0f }
         }
 
-        // Fill any missing bucket via nearest populated linear interpolation (never random!)
-        var lastIdx = -1
-        for (i in 0 until bucketCount) {
-            if (populated[i]) {
-                if (lastIdx >= 0 && i - lastIdx > 1) {
-                    val startVal = raw[lastIdx]
-                    val endVal = raw[i]
-                    val span = (i - lastIdx).toFloat()
-                    for (j in (lastIdx + 1) until i) {
-                        val t = (j - lastIdx) / span
-                        raw[j] = startVal + (endVal - startVal) * t
+        if (fillMissing) {
+            var lastIdx = -1
+            for (i in 0 until bucketCount) {
+                if (populated[i]) {
+                    if (lastIdx >= 0 && i - lastIdx > 1) {
+                        val startVal = raw[lastIdx]
+                        val endVal = raw[i]
+                        val span = (i - lastIdx).toFloat()
+                        for (j in (lastIdx + 1) until i) {
+                            val t = (j - lastIdx) / span
+                            raw[j] = startVal + (endVal - startVal) * t
+                        }
+                    } else if (lastIdx == -1 && i > 0) {
+                        for (j in 0 until i) {
+                            raw[j] = raw[i]
+                        }
                     }
-                } else if (lastIdx == -1 && i > 0) {
-                    for (j in 0 until i) {
-                        raw[j] = raw[i]
-                    }
+                    lastIdx = i
                 }
-                lastIdx = i
             }
-        }
-        if (lastIdx in 0 until (bucketCount - 1)) {
-            for (j in (lastIdx + 1) until bucketCount) {
-                raw[j] = raw[lastIdx]
+            if (lastIdx in 0 until (bucketCount - 1)) {
+                for (j in (lastIdx + 1) until bucketCount) {
+                    raw[j] = raw[lastIdx]
+                }
             }
         }
 
-        // Normalize against 97th percentile so rare single-sample spikes don't crush dynamic range
-        val sorted = raw.copyOf().apply { sort() }
-        val p97Index = ceil((sorted.size - 1) * 0.97).toInt().coerceIn(0, sorted.lastIndex)
-        val peak = max(sorted[p97Index], (sorted.lastOrNull() ?: 0f) * 0.7f).coerceAtLeast(0.005f)
+        val populatedVals = raw.filterIndexed { idx, _ -> fillMissing || populated[idx] }.toFloatArray()
+        if (populatedVals.isEmpty()) return FloatArray(bucketCount) { 0f }
+        populatedVals.sort()
+        val p97Index = ceil((populatedVals.size - 1) * 0.97).toInt().coerceIn(0, populatedVals.lastIndex)
+        val peak = max(populatedVals[p97Index], (populatedVals.lastOrNull() ?: 0f) * 0.7f).coerceAtLeast(0.005f)
 
         val normalized = FloatArray(bucketCount)
         for (i in 0 until bucketCount) {
+            if (!fillMissing && !populated[i]) {
+                normalized[i] = 0f
+                continue
+            }
             val ratio = (raw[i] / peak).coerceIn(0f, 1.15f)
-            // Keep quiet/silent parts visibly low while loud drops clearly soar
             val value = if (ratio < 0.04f) {
                 0.02f
             } else {
-                ratio.coerceIn(0f, 1f).pow(0.88f)
+                ratio.coerceIn(0f, 1f).pow(0.86f)
             }
             normalized[i] = value.coerceIn(0.02f, 1.0f)
         }
 
-        // Tiny 3-tap smoothing so abrupt seek-boundary jitter softens without flattening beats
         val smoothed = FloatArray(bucketCount)
         for (i in 0 until bucketCount) {
-            val prev = if (i > 0) normalized[i - 1] else normalized[i]
+            if (!fillMissing && !populated[i]) {
+                smoothed[i] = 0f
+                continue
+            }
+            val prev = if (i > 0 && (fillMissing || populated[i - 1])) normalized[i - 1] else normalized[i]
             val curr = normalized[i]
-            val next = if (i < bucketCount - 1) normalized[i + 1] else normalized[i]
+            val next = if (i < bucketCount - 1 && (fillMissing || populated[i + 1])) normalized[i + 1] else normalized[i]
             smoothed[i] = (prev * 0.14f + curr * 0.72f + next * 0.14f).coerceIn(0.02f, 1.0f)
         }
         return smoothed

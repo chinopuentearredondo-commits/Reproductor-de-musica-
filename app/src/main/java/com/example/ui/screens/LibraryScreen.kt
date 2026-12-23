@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -117,6 +118,7 @@ fun LibraryScreen(
     onRequestPermission: () -> Unit,
     onOpenFolderPicker: () -> Unit,
     onCreateDemoTracks: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -177,20 +179,34 @@ fun LibraryScreen(
                 Spacer(modifier = Modifier.width(8.dp))
             }
 
-            // Active sort indicator pill
-            if (header.viewMode == LibraryViewMode.SONGS && allRawTracks.isNotEmpty()) {
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable(onClick = onOpenContextMenu),
-                    color = SonoraSurfacePill.copy(alpha = 0.45f),
-                    shape = RoundedCornerShape(18.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (header.viewMode == LibraryViewMode.SONGS && allRawTracks.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onOpenContextMenu),
+                        color = SonoraSurfacePill.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(18.dp),
+                    ) {
+                        Text(
+                            text = "${tracks.size} • ${stringResource(displayOptions.sortOption.labelRes).removePrefix("Por ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SonoraTextSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("library_settings_button"),
                 ) {
-                    Text(
-                        text = "${tracks.size} • ${stringResource(displayOptions.sortOption.labelRes).removePrefix("Por ")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SonoraTextSecondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "Configuración",
+                        tint = SonoraMintAccent,
                     )
                 }
             }

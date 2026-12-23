@@ -215,6 +215,7 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var preampLinear = 1f
     private var virtualizerMix = 0f
     private val bank = FlatBiquadBank(6)
+    private var analyzeScratch = ShortArray(2048)
 
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat,
@@ -229,11 +230,41 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
 
     override fun onFlush() {
         bank.clearState()
+        AudioReactiveEngine.reset()
     }
 
     override fun onReset() {
         bank.clearState()
         lastVersion = -1
+        AudioReactiveEngine.reset()
+    }
+
+    private fun feedReactiveAnalyzer(inputBuffer: ByteBuffer, channels: Int, sampleRate: Int) {
+        if (!AudioReactiveEngine.isAnalyzerActive) return
+        val remaining = inputBuffer.remaining()
+        val shortCount = remaining / 2
+        if (shortCount <= 0) return
+        val count = shortCount.coerceAtMost(analyzeScratch.size)
+        val startPos = inputBuffer.position()
+        val strideBytes = if (shortCount > count) (shortCount / count) * 2 else 2
+        var pos = startPos
+        var written = 0
+        while (written < count && pos + 1 < startPos + remaining) {
+            analyzeScratch[written] = inputBuffer.getShort(pos)
+            written++
+            pos += strideBytes
+        }
+        if (written > 0) {
+            val effSr = if (strideBytes > 2) {
+                (sampleRate / (strideBytes / 2)).coerceAtLeast(4000)
+            } else sampleRate
+            AudioReactiveEngine.analyzePcm16(
+                samples = analyzeScratch,
+                sampleCount = written,
+                channels = channels,
+                sampleRate = effSr,
+            )
+        }
     }
 
     private fun refreshCoeffsIfNeeded(sampleRate: Double) {
@@ -266,9 +297,13 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val sampleRate = inputAudioFormat.sampleRate.toDouble().coerceAtLeast(8000.0)
+        val sampleRateInt = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        val sampleRate = sampleRateInt.toDouble()
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         refreshCoeffsIfNeeded(sampleRate)
+
+        // Feed real-time bass/volume/silence reactivity engine BEFORE consuming inputBuffer
+        feedReactiveAnalyzer(inputBuffer, channels, sampleRateInt)
 
         val outputBuffer = replaceOutputBuffer(remaining)
         if (!shouldProcess) {

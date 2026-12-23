@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.outlined.ViewAgenda
@@ -82,6 +84,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -95,16 +98,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AnimatedThemeStyle
 import com.example.data.BackgroundConfig
 import com.example.data.NavTab
 import com.example.data.PlaybackUiState
 import com.example.data.RepeatModeState
 import com.example.data.ThumbnailStyle
+import com.example.playback.AudioReactiveEngine
 import com.example.playback.WaveformExtractor
 import com.example.ui.components.AlbumArtThumbnail
+import com.example.ui.components.AudioReactiveSnapshot
+import com.example.ui.components.ReactiveThemeBackground
+import com.example.ui.components.RgbMenuPalette
 import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
+import com.example.ui.components.buildRgbMenuPalette
 import com.example.ui.components.formatDurationMs
+import com.example.ui.components.rememberAudioReactiveSnapshot
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfacePill
@@ -112,24 +122,27 @@ import com.example.ui.theme.SonoraSurfacePillBorder
 import com.example.ui.theme.SonoraSurfaceSheet
 import com.example.ui.theme.SonoraTextPrimary
 import com.example.ui.theme.SonoraTextSecondary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.sin
 
 /**
- * Alternate Poweramp-inspired Now Playing layout modeled after the user's photo #2:
- * wide rounded landscape cover art (with horizontal swipe left=prev / right=next),
- * Like/Dislike + overflow menu row, translucent title/artist pills,
- * EQ/Timer & Repeat/Shuffle pill row, full-width interactive waveform seekbar
- * with overlaid circular transport cluster (RW10, Prev, Play/Pause, Next, FF10),
- * time badges, format badge, and docked bottom navigation icons.
- * Uses Music 3000's active theme palette and customizable background layer.
+ * Organized Poweramp-inspired Now Playing layout with:
+ * - Bulletproof real audio waveform (works on OPUS, OGG, MP3, M4A, FLAC, WAV via MediaCodec + live PCM fallback)
+ * - Silky-smooth continuous scrolling waveform & centered vertical playhead line
+ * - Audio-reactive animated theme background (Pulso Bajo, Aurora Sónica, Espectro Neón, RGB Gamer)
+ * - Full-menu animated RGB accents when RGB Gamer is selected
+ * - Standard swipe gesture: swipe LEFT = next track, swipe RIGHT = previous track
+ * - Quick access to organized Settings sheet
  */
 @Composable
 fun NowPlayingWaveLayout(
     playback: PlaybackUiState,
     backgroundConfig: BackgroundConfig,
+    animatedThemeStyle: AnimatedThemeStyle = AnimatedThemeStyle.BASS_PULSE,
     selectedTab: NavTab,
     lowPowerMode: Boolean = false,
     onSelectTab: (NavTab) -> Unit,
@@ -139,6 +152,7 @@ fun NowPlayingWaveLayout(
     onOpenSleepTimer: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenThemes: () -> Unit,
+    onOpenSettings: () -> Unit = onOpenThemes,
     onOpenAiTrackInsight: () -> Unit,
     onAddCurrentTrackToPlaylist: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -159,17 +173,52 @@ fun NowPlayingWaveLayout(
     val dragOffset = remember { Animatable(0f) }
     var showOverflowMenu by remember { mutableStateOf(false) }
 
-    // Real audio waveform extracted from the track's file (cached in memory + disk)
+    // Real-time audio-reactive animation state (bass, mid, treble, volume, silence, beat)
+    val reactiveState = rememberAudioReactiveSnapshot(
+        style = animatedThemeStyle,
+        isPlaying = playback.isPlaying,
+        lowPowerMode = lowPowerMode,
+    )
+    val reactiveSnap = reactiveState.value
+    val rgb = remember(animatedThemeStyle, reactiveSnap) {
+        buildRgbMenuPalette(animatedThemeStyle, reactiveSnap)
+    }
+    val accentColor = if (rgb.isActive) rgb.primary else SonoraMintAccent
+    val secondaryAccent = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge
+
+    // Keep live PCM fallback engine linked to active track
+    LaunchedEffect(track.id, duration) {
+        AudioReactiveEngine.setActiveTrack(track.id, duration)
+    }
+
+    // Real audio waveform extracted from the file (fast sequential for OPUS/OGG + partial updates)
     var waveformAmplitudes by remember(track.id) { mutableStateOf<FloatArray?>(null) }
+    var isWaveformRealFile by remember(track.id) { mutableStateOf(false) }
+    var waveformFailed by remember(track.id) { mutableStateOf(false) }
+
     LaunchedEffect(track.id, track.contentUri, track.durationMs, track.fileSizeBytes) {
+        waveformFailed = false
+        isWaveformRealFile = false
         val result = WaveformExtractor.extractWaveform(
             context = context,
             trackId = track.id,
             contentUri = track.contentUri,
             durationMs = duration,
             fileSizeBytes = track.fileSizeBytes,
+            formatHint = track.format,
+            mimeTypeHint = track.mimeType,
+            onPartialResult = { partial ->
+                if (!isWaveformRealFile) {
+                    waveformAmplitudes = partial
+                }
+            },
         )
-        waveformAmplitudes = result.amplitudes
+        if (result.isReal) {
+            waveformAmplitudes = result.amplitudes
+            isWaveformRealFile = true
+        } else {
+            waveformFailed = true
+        }
     }
 
     // Silky-smooth frame-interpolated playback clock (avoids 500ms/1s discrete jumps)
@@ -195,7 +244,6 @@ fun NowPlayingWaveLayout(
             anchorTimeNanos = nowNanos
             smoothPosMs = target
         } else {
-            // Gently absorb minor clock drift without causing visible backward jerks
             anchorPosMs = extrapolated + (target - extrapolated) * 0.35
             anchorTimeNanos = nowNanos
         }
@@ -203,7 +251,7 @@ fun NowPlayingWaveLayout(
 
     LaunchedEffect(track.id, playback.isPlaying, isDraggingWaveform, lowPowerMode, duration) {
         if (!playback.isPlaying || isDraggingWaveform) return@LaunchedEffect
-        val minFrameStepNanos = if (lowPowerMode) 32_000_000L else 0L // ~30fps in Game Mode, native 60/120fps normally
+        val minFrameStepNanos = if (lowPowerMode) 32_000_000L else 0L
         var lastEmitNanos = 0L
         while (latestIsPlaying && !isDraggingWaveform) {
             withFrameNanos { frameNanos ->
@@ -216,6 +264,26 @@ fun NowPlayingWaveLayout(
         }
     }
 
+    // Real-time PCM bucket recorder: guarantees real audio waves even on exotic codecs where MediaExtractor fails!
+    LaunchedEffect(track.id, playback.isPlaying, isWaveformRealFile, waveformFailed) {
+        if (!playback.isPlaying) return@LaunchedEffect
+        val scratch = FloatArray(200)
+        while (latestIsPlaying) {
+            AudioReactiveEngine.recordLiveBucketAtPosition(
+                trackId = track.id,
+                positionMs = smoothPosMs.toLong(),
+                durationMs = duration,
+            )
+            if (!isWaveformRealFile) {
+                val hasAny = AudioReactiveEngine.copyLiveWaveform(track.id, scratch)
+                if (hasAny && (waveformFailed || waveformAmplitudes == null)) {
+                    waveformAmplitudes = scratch.copyOf()
+                }
+            }
+            delay(110L)
+        }
+    }
+
     val displaySeconds by remember(track.id) {
         derivedStateOf { (smoothPosMs.toLong().coerceIn(0L, duration)) / 1000L }
     }
@@ -223,15 +291,32 @@ fun NowPlayingWaveLayout(
     val liked = track.rating >= 4
     val disliked = track.rating == 1
 
+    val coverBorderBrush = if (rgb.isActive) {
+        Brush.linearGradient(listOf(rgb.primary, rgb.secondary, rgb.tertiary))
+    } else {
+        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+    }
+
+    val pillBorderColor = if (rgb.isActive) {
+        rgb.primary.copy(alpha = (0.45f + reactiveSnap.beat * 0.35f).coerceIn(0.35f, 0.9f))
+    } else {
+        SonoraSurfacePillBorder.copy(alpha = 0.45f)
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            // Absorb stray taps so nothing falls through to the track list behind Now Playing
             .pointerInput(Unit) {
-                detectTapGestures { /* consume */ }
+                detectTapGestures { /* absorb stray taps */ }
             },
     ) {
         SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
+
+        // Audio-reactive animated theme overlay (Pulso Bajo / Aurora / Espectro / RGB Gamer)
+        ReactiveThemeBackground(
+            style = animatedThemeStyle,
+            snapshotProvider = { reactiveState.value },
+        )
 
         Column(
             modifier = Modifier
@@ -240,7 +325,7 @@ fun NowPlayingWaveLayout(
                 .windowInsetsPadding(WindowInsets.navigationBars),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Compact top bar: Close | Toggle Classic Layout | AI & Bubble
+            // Compact organized top bar: Close | Toggle Layout | Settings & Bubble
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,15 +340,15 @@ fun NowPlayingWaveLayout(
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = stringResource(R.string.cd_close_player),
-                        tint = SonoraTextPrimary,
+                        tint = if (rgb.isActive) rgb.primary else SonoraTextPrimary,
                         modifier = Modifier.size(30.dp),
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = SonoraSurfacePill.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.45f)),
+                    color = SonoraSurfacePill.copy(alpha = 0.58f),
+                    border = BorderStroke(if (rgb.isActive) 1.4.dp else 1.dp, pillBorderColor),
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
                         .clickable(onClick = onToggleStyle)
@@ -277,7 +362,7 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = Icons.Outlined.ViewAgenda,
                             contentDescription = "Cambiar a diseño clásico",
-                            tint = SonoraMintAccent,
+                            tint = accentColor,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
@@ -290,13 +375,13 @@ fun NowPlayingWaveLayout(
 
                 Row {
                     IconButton(
-                        onClick = onOpenAiTrackInsight,
-                        modifier = Modifier.testTag("wave_player_ai_button"),
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("wave_player_settings_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = "Analizar canción con IA",
-                            tint = SonoraIndigoBadge,
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Configuración",
+                            tint = secondaryAccent,
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -307,7 +392,7 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = Icons.Outlined.BubbleChart,
                             contentDescription = stringResource(R.string.cd_minimize_bubble),
-                            tint = SonoraMintAccent,
+                            tint = accentColor,
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -316,7 +401,8 @@ fun NowPlayingWaveLayout(
 
             Spacer(modifier = Modifier.weight(0.35f))
 
-            // Wide Landscape Rounded Album Cover (swipe left = previous, swipe right = next)
+            // Wide Landscape Rounded Album Cover
+            // Swipe LEFT = next track | Swipe RIGHT = previous track
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -332,8 +418,8 @@ fun NowPlayingWaveLayout(
                             onDragEnd = {
                                 val finalDrag = dragOffset.value
                                 when {
-                                    finalDrag < -swipeThresholdPx -> onPrevious()
-                                    finalDrag > swipeThresholdPx -> onNext()
+                                    finalDrag < -swipeThresholdPx -> onNext()
+                                    finalDrag > swipeThresholdPx -> onPrevious()
                                 }
                                 scope.launch {
                                     dragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
@@ -349,6 +435,10 @@ fun NowPlayingWaveLayout(
                     .testTag("wave_cover_swipe_area"),
                 contentAlignment = Alignment.Center,
             ) {
+                val bassScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !reactiveSnap.isSilent) {
+                    1f + reactiveSnap.beat * 0.022f
+                } else 1f
+
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -356,8 +446,24 @@ fun NowPlayingWaveLayout(
                         .graphicsLayer {
                             translationX = dragOffset.value * 0.48f
                             rotationZ = (dragOffset.value / 180f) * 2.0f
+                            scaleX = bassScale
+                            scaleY = bassScale
                         }
-                        .shadow(22.dp, RoundedCornerShape(24.dp), ambientColor = Color.Black, spotColor = SonoraIndigoBadge)
+                        .shadow(
+                            elevation = if (rgb.isActive) (16 + reactiveSnap.bass * 12).dp else 22.dp,
+                            shape = RoundedCornerShape(24.dp),
+                            ambientColor = if (rgb.isActive) rgb.primary else Color.Black,
+                            spotColor = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
+                        )
+                        .then(
+                            if (rgb.isActive) {
+                                Modifier.border(
+                                    width = (2.5f + reactiveSnap.beat * 1.5f).dp,
+                                    brush = coverBorderBrush,
+                                    shape = RoundedCornerShape(24.dp),
+                                )
+                            } else Modifier,
+                        )
                         .clip(RoundedCornerShape(24.dp)),
                 ) {
                     AlbumArtThumbnail(
@@ -373,43 +479,47 @@ fun NowPlayingWaveLayout(
 
                 val indicatorAlpha = (abs(dragOffset.value) / swipeThresholdPx).coerceIn(0f, 1f)
                 if (dragOffset.value < -12f) {
+                    // Dragging LEFT -> advance to NEXT track
                     Surface(
                         shape = CircleShape,
                         color = SonoraSurfacePill.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 12.dp)
                             .alpha(indicatorAlpha),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Anterior",
-                            tint = SonoraMintAccent,
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = accentColor,
                             modifier = Modifier.padding(10.dp).size(26.dp),
                         )
                     }
                 } else if (dragOffset.value > 12f) {
+                    // Dragging RIGHT -> return to PREVIOUS track
                     Surface(
                         shape = CircleShape,
                         color = SonoraSurfacePill.copy(alpha = 0.88f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 12.dp)
                             .alpha(indicatorAlpha),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Siguiente",
-                            tint = SonoraMintAccent,
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Anterior",
+                            tint = accentColor,
                             modifier = Modifier.padding(10.dp).size(26.dp),
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.35f))
+            Spacer(modifier = Modifier.weight(0.32f))
 
-            // Row 1 below cover: Like / Dislike pill group (left) + Overflow menu button (right)
+            // Row 1 below cover: Like / Dislike pill group + Overflow menu
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -420,7 +530,7 @@ fun NowPlayingWaveLayout(
                 Surface(
                     shape = CircleShape,
                     color = SonoraSurfacePill.copy(alpha = 0.58f),
-                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.45f)),
+                    border = BorderStroke(if (rgb.isActive) 1.3.dp else 1.dp, pillBorderColor),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(
@@ -430,7 +540,7 @@ fun NowPlayingWaveLayout(
                             Icon(
                                 imageVector = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
                                 contentDescription = "Me gusta",
-                                tint = if (liked) SonoraMintAccent else SonoraTextPrimary,
+                                tint = if (liked) accentColor else SonoraTextPrimary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -438,7 +548,7 @@ fun NowPlayingWaveLayout(
                             modifier = Modifier
                                 .width(1.dp)
                                 .height(22.dp)
-                                .background(SonoraSurfacePillBorder.copy(alpha = 0.6f)),
+                                .background(pillBorderColor),
                         )
                         IconButton(
                             onClick = { onSetRating(track.id, if (disliked) 0 else 1) },
@@ -447,7 +557,7 @@ fun NowPlayingWaveLayout(
                             Icon(
                                 imageVector = if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
                                 contentDescription = "No me gusta",
-                                tint = if (disliked) SonoraIndigoBadge else SonoraTextPrimary,
+                                tint = if (disliked) secondaryAccent else SonoraTextPrimary,
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -458,7 +568,7 @@ fun NowPlayingWaveLayout(
                     Surface(
                         shape = CircleShape,
                         color = SonoraSurfacePill.copy(alpha = 0.58f),
-                        border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.45f)),
+                        border = BorderStroke(if (rgb.isActive) 1.3.dp else 1.dp, pillBorderColor),
                     ) {
                         IconButton(
                             onClick = { showOverflowMenu = true },
@@ -467,7 +577,7 @@ fun NowPlayingWaveLayout(
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = "Más opciones",
-                                tint = SonoraTextPrimary,
+                                tint = if (rgb.isActive) rgb.primary else SonoraTextPrimary,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -479,8 +589,24 @@ fun NowPlayingWaveLayout(
                         containerColor = SonoraSurfaceSheet,
                     ) {
                         DropdownMenuItem(
+                            text = { Text("Configuración", color = SonoraTextPrimary) },
+                            leadingIcon = { Icon(Icons.Outlined.Settings, null, tint = accentColor) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenSettings()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Temas animados y fondos", color = SonoraTextPrimary) },
+                            leadingIcon = { Icon(Icons.Outlined.Palette, null, tint = secondaryAccent) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenThemes()
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text("Cambiar a vista clásica", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.ViewAgenda, null, tint = SonoraMintAccent) },
+                            leadingIcon = { Icon(Icons.Outlined.ViewAgenda, null, tint = accentColor) },
                             onClick = {
                                 showOverflowMenu = false
                                 onToggleStyle()
@@ -495,16 +621,8 @@ fun NowPlayingWaveLayout(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("Estilos y fondos", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.Palette, null, tint = SonoraIndigoBadge) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenThemes()
-                            },
-                        )
-                        DropdownMenuItem(
                             text = { Text("Analizar con IA", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, tint = SonoraIndigoBadge) },
+                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, tint = secondaryAccent) },
                             onClick = {
                                 showOverflowMenu = false
                                 onOpenAiTrackInsight()
@@ -512,7 +630,7 @@ fun NowPlayingWaveLayout(
                         )
                         DropdownMenuItem(
                             text = { Text("Burbuja flotante", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.BubbleChart, null, tint = SonoraMintAccent) },
+                            leadingIcon = { Icon(Icons.Outlined.BubbleChart, null, tint = accentColor) },
                             onClick = {
                                 showOverflowMenu = false
                                 onMinimizeBubble()
@@ -534,7 +652,8 @@ fun NowPlayingWaveLayout(
             ) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color.Black.copy(alpha = 0.42f),
+                    color = Color.Black.copy(alpha = 0.44f),
+                    border = if (rgb.isActive) BorderStroke(1.dp, rgb.primary.copy(alpha = 0.55f)) else null,
                 ) {
                     Text(
                         text = track.title,
@@ -548,12 +667,13 @@ fun NowPlayingWaveLayout(
 
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = Color.Black.copy(alpha = 0.34f),
+                    color = Color.Black.copy(alpha = 0.36f),
+                    border = if (rgb.isActive) BorderStroke(1.dp, rgb.secondary.copy(alpha = 0.45f)) else null,
                 ) {
                     Text(
                         text = "${track.artist} — ${track.album}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = SonoraTextSecondary,
+                        color = if (rgb.isActive) rgb.secondary.copy(alpha = 0.92f) else SonoraTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
@@ -563,7 +683,7 @@ fun NowPlayingWaveLayout(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Row 2: [EQ / Wave] [Sleep Timer]   ----   [Repeat] [Shuffle]
+            // Row 2: [EQ] [Sleep Timer]   ----   [Repeat] [Shuffle]
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -574,6 +694,9 @@ fun NowPlayingWaveLayout(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CompactActionPill(
                         active = false,
+                        accentColor = accentColor,
+                        secondaryAccent = secondaryAccent,
+                        rgbActive = rgb.isActive,
                         onClick = onOpenEqualizer,
                         contentDescription = "Ecualizador",
                         testTag = "wave_eq_button",
@@ -581,12 +704,15 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = Icons.Outlined.GraphicEq,
                             contentDescription = null,
-                            tint = SonoraTextPrimary,
+                            tint = if (rgb.isActive) rgb.primary else SonoraTextPrimary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                     CompactActionPill(
                         active = playback.sleepTimer.isActive,
+                        accentColor = accentColor,
+                        secondaryAccent = secondaryAccent,
+                        rgbActive = rgb.isActive,
                         onClick = onOpenSleepTimer,
                         contentDescription = "Temporizador para dormir",
                         testTag = "wave_sleep_button",
@@ -594,7 +720,7 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = if (playback.sleepTimer.isActive) Icons.Outlined.Bedtime else Icons.Outlined.Schedule,
                             contentDescription = null,
-                            tint = if (playback.sleepTimer.isActive) SonoraMintAccent else SonoraTextPrimary,
+                            tint = if (playback.sleepTimer.isActive || rgb.isActive) accentColor else SonoraTextPrimary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -603,6 +729,9 @@ fun NowPlayingWaveLayout(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     CompactActionPill(
                         active = playback.repeatMode != RepeatModeState.OFF,
+                        accentColor = accentColor,
+                        secondaryAccent = secondaryAccent,
+                        rgbActive = rgb.isActive,
                         onClick = onCycleRepeat,
                         contentDescription = stringResource(R.string.cd_repeat),
                         testTag = "wave_repeat_button",
@@ -610,12 +739,15 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = if (playback.repeatMode == RepeatModeState.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                             contentDescription = null,
-                            tint = if (playback.repeatMode != RepeatModeState.OFF) SonoraMintAccent else SonoraTextPrimary,
+                            tint = if (playback.repeatMode != RepeatModeState.OFF || rgb.isActive) secondaryAccent else SonoraTextPrimary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                     CompactActionPill(
                         active = playback.shuffleEnabled,
+                        accentColor = accentColor,
+                        secondaryAccent = secondaryAccent,
+                        rgbActive = rgb.isActive,
                         onClick = onToggleShuffle,
                         contentDescription = stringResource(R.string.cd_shuffle),
                         testTag = "wave_shuffle_button",
@@ -623,20 +755,20 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = Icons.Rounded.Shuffle,
                             contentDescription = null,
-                            tint = if (playback.shuffleEnabled) SonoraMintAccent else SonoraTextPrimary,
+                            tint = if (playback.shuffleEnabled || rgb.isActive) accentColor else SonoraTextPrimary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.45f))
+            Spacer(modifier = Modifier.weight(0.42f))
 
             // Unobstructed Poweramp-style scrolling real audio waveform seekbar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(104.dp)
+                    .height(106.dp)
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -644,11 +776,12 @@ fun NowPlayingWaveLayout(
                     trackId = track.id,
                     amplitudes = waveformAmplitudes,
                     smoothPosMsProvider = { smoothPosMs },
+                    reactiveSnapProvider = { reactiveState.value },
+                    rgbPalette = rgb,
+                    isPlaying = playback.isPlaying,
                     durationMs = duration,
                     isDragging = isDraggingWaveform,
-                    onDragStart = {
-                        isDraggingWaveform = true
-                    },
+                    onDragStart = { isDraggingWaveform = true },
                     onDragProgress = { newPosMs ->
                         smoothPosMs = newPosMs.coerceIn(0.0, duration.toDouble())
                     },
@@ -671,10 +804,10 @@ fun NowPlayingWaveLayout(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Time badges tucked cleanly beneath waveform outer edges
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Color.Black.copy(alpha = 0.72f),
+                    border = if (rgb.isActive) BorderStroke(1.dp, rgb.primary.copy(alpha = 0.5f)) else null,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = 6.dp, bottom = 2.dp),
@@ -682,7 +815,7 @@ fun NowPlayingWaveLayout(
                     Text(
                         text = formatDurationMs(displaySeconds * 1000L),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = SonoraTextPrimary,
+                        color = if (rgb.isActive) rgb.primary else SonoraTextPrimary,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
@@ -690,6 +823,7 @@ fun NowPlayingWaveLayout(
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Color.Black.copy(alpha = 0.72f),
+                    border = if (rgb.isActive) BorderStroke(1.dp, rgb.secondary.copy(alpha = 0.5f)) else null,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 6.dp, bottom = 2.dp),
@@ -697,7 +831,7 @@ fun NowPlayingWaveLayout(
                     Text(
                         text = formatDurationMs(playback.durationMs),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = SonoraTextPrimary,
+                        color = if (rgb.isActive) rgb.secondary else SonoraTextPrimary,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
@@ -710,11 +844,10 @@ fun NowPlayingWaveLayout(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                // Outer left: -10s rewind
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.48f),
-                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.35f)),
+                    color = Color.Black.copy(alpha = 0.50f),
+                    border = BorderStroke(1.dp, if (rgb.isActive) rgb.tertiary.copy(alpha = 0.6f) else SonoraSurfacePillBorder.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
@@ -731,17 +864,16 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = Icons.Rounded.FastRewind,
                             contentDescription = "Retroceder 10 segundos",
-                            tint = SonoraTextPrimary.copy(alpha = 0.9f),
+                            tint = if (rgb.isActive) rgb.tertiary else SonoraTextPrimary.copy(alpha = 0.9f),
                             modifier = Modifier.size(22.dp),
                         )
                     }
                 }
 
-                // Inner left: Previous track
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.88f),
-                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                    border = BorderStroke(if (rgb.isActive) 1.5.dp else 1.dp, if (rgb.isActive) rgb.secondary else SonoraSurfacePillBorder.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .size(54.dp)
                         .clip(CircleShape)
@@ -758,14 +890,28 @@ fun NowPlayingWaveLayout(
                     }
                 }
 
-                // Center hero: Play / Pause
+                val playScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !reactiveSnap.isSilent) {
+                    1f + reactiveSnap.beat * 0.055f
+                } else 1f
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.94f),
-                    border = BorderStroke(1.5.dp, SonoraMintAccent.copy(alpha = 0.72f)),
+                    border = BorderStroke(
+                        width = if (rgb.isActive) 2.5.dp else 1.5.dp,
+                        color = accentColor.copy(alpha = if (rgb.isActive) 0.95f else 0.72f),
+                    ),
                     modifier = Modifier
                         .size(72.dp)
-                        .shadow(14.dp, CircleShape, ambientColor = SonoraMintAccent, spotColor = SonoraMintAccent)
+                        .graphicsLayer {
+                            scaleX = playScale
+                            scaleY = playScale
+                        }
+                        .shadow(
+                            elevation = if (rgb.isActive) (16 + reactiveSnap.beat * 10).dp else 14.dp,
+                            shape = CircleShape,
+                            ambientColor = accentColor,
+                            spotColor = secondaryAccent,
+                        )
                         .clip(CircleShape)
                         .clickable(onClick = onTogglePlayPause)
                         .testTag("wave_play_pause"),
@@ -774,17 +920,16 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = stringResource(R.string.cd_play_pause),
-                            tint = Color.White,
+                            tint = if (rgb.isActive) rgb.primary else Color.White,
                             modifier = Modifier.size(40.dp),
                         )
                     }
                 }
 
-                // Inner right: Next track
                 Surface(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.88f),
-                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                    border = BorderStroke(if (rgb.isActive) 1.5.dp else 1.dp, if (rgb.isActive) rgb.tertiary else SonoraSurfacePillBorder.copy(alpha = 0.5f)),
                     modifier = Modifier
                         .size(54.dp)
                         .clip(CircleShape)
@@ -801,11 +946,10 @@ fun NowPlayingWaveLayout(
                     }
                 }
 
-                // Outer right: +10s forward
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.48f),
-                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.35f)),
+                    color = Color.Black.copy(alpha = 0.50f),
+                    border = BorderStroke(1.dp, if (rgb.isActive) rgb.secondary.copy(alpha = 0.6f) else SonoraSurfacePillBorder.copy(alpha = 0.35f)),
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
@@ -822,33 +966,32 @@ fun NowPlayingWaveLayout(
                         Icon(
                             imageVector = Icons.Rounded.FastForward,
                             contentDescription = "Adelantar 10 segundos",
-                            tint = SonoraTextPrimary.copy(alpha = 0.9f),
+                            tint = if (rgb.isActive) rgb.secondary else SonoraTextPrimary.copy(alpha = 0.9f),
                             modifier = Modifier.size(22.dp),
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.25f))
+            Spacer(modifier = Modifier.weight(0.24f))
 
-            // Subtle audio format metadata pill centered above bottom nav
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = Color.Black.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.35f)),
+                border = BorderStroke(1.dp, pillBorderColor),
             ) {
                 val yr = if (track.year > 0) " • ${track.year}" else ""
+                val badgeTag = if (animatedThemeStyle == AnimatedThemeStyle.RGB_FULL) " • RGB" else ""
                 Text(
-                    text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}",
+                    text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}$badgeTag",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = SonoraTextPrimary.copy(alpha = 0.85f),
+                    color = if (rgb.isActive) rgb.primary else SonoraTextPrimary.copy(alpha = 0.85f),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Docked bottom navigation bar matching photo #2 (tapping any tab closes player & switches)
             SonoraBottomNavBar(
                 selectedTab = selectedTab,
                 onSelectTab = { tab ->
@@ -863,6 +1006,9 @@ fun NowPlayingWaveLayout(
 @Composable
 private fun CompactActionPill(
     active: Boolean,
+    accentColor: Color,
+    secondaryAccent: Color,
+    rgbActive: Boolean,
     onClick: () -> Unit,
     contentDescription: String,
     testTag: String,
@@ -870,10 +1016,14 @@ private fun CompactActionPill(
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (active) SonoraIndigoBadge.copy(alpha = 0.35f) else SonoraSurfacePill.copy(alpha = 0.52f),
+        color = if (active) secondaryAccent.copy(alpha = 0.30f) else SonoraSurfacePill.copy(alpha = 0.54f),
         border = BorderStroke(
-            1.dp,
-            if (active) SonoraMintAccent.copy(alpha = 0.75f) else SonoraSurfacePillBorder.copy(alpha = 0.45f),
+            if (active || rgbActive) 1.3.dp else 1.dp,
+            when {
+                active -> accentColor.copy(alpha = 0.85f)
+                rgbActive -> secondaryAccent.copy(alpha = 0.55f)
+                else -> SonoraSurfacePillBorder.copy(alpha = 0.45f)
+            },
         ),
         modifier = Modifier
             .size(width = 56.dp, height = 48.dp)
@@ -889,16 +1039,17 @@ private fun CompactActionPill(
 
 /**
  * Poweramp-inspired horizontally scrolling waveform seekbar driven by real PCM audio loudness
- * (quiet sections stay low, silence flattens near zero, loud drops rise tall) with a crisp
- * centered vertical hairline playhead separating dimmed played bars from bright unplayed bars.
- * Reads playback progress smoothly inside DrawScope so playback glides pixel-by-pixel with
- * zero discrete bar jumping and zero unnecessary full-screen recompositions.
+ * (via WaveformExtractor + live AudioReactiveEngine PCM fallback so OPUS and every codec ALWAYS show waves).
+ * Smoothly glides pixel-by-pixel with a crisp centered vertical hairline playhead line.
  */
 @Composable
 private fun InteractiveWaveformSeekbar(
     trackId: String,
     amplitudes: FloatArray?,
     smoothPosMsProvider: () -> Double,
+    reactiveSnapProvider: () -> AudioReactiveSnapshot,
+    rgbPalette: RgbMenuPalette,
+    isPlaying: Boolean,
     durationMs: Long,
     isDragging: Boolean,
     onDragStart: () -> Unit,
@@ -911,27 +1062,21 @@ private fun InteractiveWaveformSeekbar(
     val barPitchPx = with(density) { 6.5.dp.toPx() }
     val barWidthPx = with(density) { 3.8.dp.toPx() }
     val edgeFadePx = with(density) { 26.dp.toPx() }
-    val minBarHeightPx = with(density) { 2.5.dp.toPx() }
+    val minBarHeightPx = with(density) { 2.8.dp.toPx() }
     val playheadWidthPx = with(density) { 1.8.dp.toPx() }
-    val playheadHaloWidthPx = with(density) { 4.dp.toPx() }
+    val playheadHaloWidthPx = with(density) { 4.2.dp.toPx() }
 
     val bucketCount = amplitudes?.size ?: 200
     val totalWaveWidthPx = (bucketCount * barPitchPx).coerceAtLeast(1f)
 
-    // Smoothly rise from calm baseline once real waveform finishes extracting
     val reveal by animateFloatAsState(
         targetValue = if (amplitudes != null) 1f else 0f,
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
         label = "waveform_reveal",
     )
 
-    val playedColor = SonoraTextPrimary.copy(alpha = 0.25f)
-    val unplayedColor = SonoraTextPrimary.copy(alpha = 0.90f)
-    val playheadColor = if (isDragging) SonoraMintAccent else SonoraTextPrimary.copy(alpha = 0.92f)
-    val playheadHaloColor = Color.Black.copy(alpha = 0.36f)
-    val baselineColor = SonoraTextPrimary.copy(alpha = 0.22f)
-
     val latestPosProvider by rememberUpdatedState(smoothPosMsProvider)
+    val latestReactiveProvider by rememberUpdatedState(reactiveSnapProvider)
     val latestOnCommitSeek by rememberUpdatedState(onCommitSeek)
     val latestOnDragProgress by rememberUpdatedState(onDragProgress)
     val latestOnDragStart by rememberUpdatedState(onDragStart)
@@ -959,7 +1104,6 @@ private fun InteractiveWaveformSeekbar(
                     },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
-                        // Drag left = advance forward; drag right = rewind
                         val deltaMs = (-dragAmount / totalWaveWidthPx) * durationMs
                         dragPosMs = (dragPosMs + deltaMs).coerceIn(0.0, durationMs.toDouble())
                         latestOnDragProgress(dragPosMs)
@@ -982,33 +1126,42 @@ private fun InteractiveWaveformSeekbar(
         val corner = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
 
         val currentMs = latestPosProvider()
+        val snap = latestReactiveProvider()
         val smoothProgress = (currentMs / durationMs.coerceAtLeast(1L).toDouble())
             .coerceIn(0.0, 1.0)
             .toFloat()
 
-        // Calm horizontal hairline while extracting real PCM peaks (never fake random bars)
-        val wave = amplitudes
-        if (wave == null || wave.isEmpty()) {
-            val startX = (centerX - smoothProgress * totalWaveWidthPx).coerceAtLeast(0f)
-            val endX = (centerX + (1f - smoothProgress) * totalWaveWidthPx).coerceAtMost(totalW)
-            drawLine(
-                color = baselineColor,
-                start = Offset(startX, centerY),
-                end = Offset(endX, centerY),
-                strokeWidth = minBarHeightPx,
-                cap = StrokeCap.Round,
-            )
+        val playedColor = if (rgbPalette.isActive) {
+            rgbPalette.secondary.copy(alpha = 0.30f)
         } else {
-            val n = wave.size
-            val scrollOffsetPx = smoothProgress * totalWaveWidthPx
+            SonoraTextPrimary.copy(alpha = 0.25f)
+        }
+        val unplayedColor = if (rgbPalette.isActive) {
+            rgbPalette.primary.copy(alpha = 0.92f)
+        } else {
+            SonoraTextPrimary.copy(alpha = 0.90f)
+        }
+        val playheadColor = when {
+            isDragging -> if (rgbPalette.isActive) rgbPalette.tertiary else SonoraMintAccent
+            rgbPalette.isActive -> rgbPalette.primary
+            else -> SonoraTextPrimary.copy(alpha = 0.94f)
+        }
+        val playheadHaloColor = Color.Black.copy(alpha = 0.38f)
 
-            // Draw only bars visible inside the viewport for minimal GPU work
+        val wave = amplitudes
+        val hasPopulatedWave = wave != null && wave.any { it > 0.01f }
+
+        if (!hasPopulatedWave || wave == null) {
+            // While decoding first bytes (or silence), show a live reactive rhythmic wave instead of a dead flat line!
+            val liveEnergy = if (isPlaying && !snap.isSilent) (snap.volume * 0.7f + snap.bass * 0.4f).coerceIn(0.06f, 1f) else 0.05f
+            val n = 200
+            val scrollOffsetPx = smoothProgress * totalWaveWidthPx
             val firstFrac = (scrollOffsetPx - centerX - barWidthPx) / totalWaveWidthPx
             val lastFrac = (scrollOffsetPx + (totalW - centerX) + barWidthPx) / totalWaveWidthPx
             val firstIdx = floor(firstFrac * n).toInt().coerceIn(0, n - 1)
             val lastIdx = ceil(lastFrac * n).toInt().coerceIn(0, n - 1)
 
-            fun drawVisibleBars(baseColor: Color) {
+            fun drawLivePulse(color: Color) {
                 for (idx in firstIdx..lastIdx) {
                     val barCenterFrac = (idx + 0.5f) / n
                     val barCenterX = centerX + (barCenterFrac - smoothProgress) * totalWaveWidthPx
@@ -1017,33 +1170,81 @@ private fun InteractiveWaveformSeekbar(
                     val edgeAlpha = leftEdgeFactor.coerceAtMost(rightEdgeFactor)
                     if (edgeAlpha <= 0.01f) continue
 
-                    val rawAmp = wave[idx].coerceIn(0f, 1f) * reveal
-                    val barH = if (rawAmp <= 0.04f) {
+                    val waveMod = 0.45f + 0.55f * abs(sin(idx * 0.42f + snap.phase * 1.8f))
+                    val barH = (maxBarH * liveEnergy * waveMod).coerceAtLeast(minBarHeightPx)
+                    drawRoundRect(
+                        color = color.copy(alpha = color.alpha * edgeAlpha),
+                        topLeft = Offset(barCenterX - barWidthPx / 2f, centerY - barH / 2f),
+                        size = Size(barWidthPx, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+            clipRect(left = 0f, top = 0f, right = centerX, bottom = totalH) {
+                drawLivePulse(playedColor)
+            }
+            clipRect(left = centerX, top = 0f, right = totalW, bottom = totalH) {
+                drawLivePulse(unplayedColor)
+            }
+        } else {
+            val n = wave.size
+            val scrollOffsetPx = smoothProgress * totalWaveWidthPx
+
+            val firstFrac = (scrollOffsetPx - centerX - barWidthPx) / totalWaveWidthPx
+            val lastFrac = (scrollOffsetPx + (totalW - centerX) + barWidthPx) / totalWaveWidthPx
+            val firstIdx = floor(firstFrac * n).toInt().coerceIn(0, n - 1)
+            val lastIdx = ceil(lastFrac * n).toInt().coerceIn(0, n - 1)
+
+            val beatBoost = if (isPlaying && !snap.isSilent) (1f + snap.beat * 0.08f) else 1f
+
+            fun drawVisibleBars(baseColor: Color, useRgbSweep: Boolean) {
+                for (idx in firstIdx..lastIdx) {
+                    val barCenterFrac = (idx + 0.5f) / n
+                    val barCenterX = centerX + (barCenterFrac - smoothProgress) * totalWaveWidthPx
+                    val leftEdgeFactor = (barCenterX / edgeFadePx).coerceIn(0f, 1f)
+                    val rightEdgeFactor = ((totalW - barCenterX) / edgeFadePx).coerceIn(0f, 1f)
+                    val edgeAlpha = leftEdgeFactor.coerceAtMost(rightEdgeFactor)
+                    if (edgeAlpha <= 0.01f) continue
+
+                    val rawAmp = wave[idx].coerceIn(0f, 1f)
+                    // If bucket hasn't arrived yet in partial/live mode, keep it gently alive
+                    val effAmp = if (rawAmp <= 0.005f) {
+                        0.03f
+                    } else {
+                        (rawAmp * reveal * beatBoost).coerceIn(0.03f, 1f)
+                    }
+                    val barH = if (effAmp <= 0.04f) {
                         minBarHeightPx
                     } else {
-                        (maxBarH * rawAmp).coerceAtLeast(minBarHeightPx)
+                        (maxBarH * effAmp).coerceAtLeast(minBarHeightPx)
                     }
-                    val topY = centerY - barH / 2f
-                    val drawColor = if (edgeAlpha < 0.99f) {
+                    val barColor = if (useRgbSweep) {
+                        val barHue = (snap.hueDeg + idx * 5.5f) % 360f
+                        Color.hsv(
+                            hue = barHue,
+                            saturation = if (snap.isSilent) 0.55f else 0.88f,
+                            value = if (snap.isSilent) 0.72f else 0.96f,
+                            alpha = baseColor.alpha * edgeAlpha,
+                        )
+                    } else if (edgeAlpha < 0.99f) {
                         baseColor.copy(alpha = baseColor.alpha * edgeAlpha)
                     } else {
                         baseColor
                     }
                     drawRoundRect(
-                        color = drawColor,
-                        topLeft = Offset(barCenterX - barWidthPx / 2f, topY),
+                        color = barColor,
+                        topLeft = Offset(barCenterX - barWidthPx / 2f, centerY - barH / 2f),
                         size = Size(barWidthPx, barH),
                         cornerRadius = corner,
                     )
                 }
             }
 
-            // Two sub-pixel clipped passes split cleanly down the center playhead line
             clipRect(left = 0f, top = 0f, right = centerX, bottom = totalH) {
-                drawVisibleBars(playedColor)
+                drawVisibleBars(playedColor, useRgbSweep = rgbPalette.isActive)
             }
             clipRect(left = centerX, top = 0f, right = totalW, bottom = totalH) {
-                drawVisibleBars(unplayedColor)
+                drawVisibleBars(unplayedColor, useRgbSweep = rgbPalette.isActive)
             }
         }
 
@@ -1061,7 +1262,7 @@ private fun InteractiveWaveformSeekbar(
             color = playheadColor,
             start = Offset(centerX, lineTop),
             end = Offset(centerX, lineBottom),
-            strokeWidth = playheadWidthPx,
+            strokeWidth = playheadWidthPx + (if (rgbPalette.isActive) snap.beat * 1.2.dp.toPx() else 0f),
             cap = StrokeCap.Round,
         )
     }

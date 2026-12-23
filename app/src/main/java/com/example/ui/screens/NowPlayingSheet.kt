@@ -11,6 +11,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
@@ -63,6 +65,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,15 +76,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AnimatedThemeStyle
 import com.example.data.BackgroundConfig
 import com.example.data.ListeningStatsSummary
 import com.example.data.PlaybackUiState
 import com.example.data.RepeatModeState
 import com.example.data.ThumbnailStyle
 import com.example.ui.components.AlbumArtThumbnail
+import com.example.ui.components.ReactiveThemeBackground
 import com.example.ui.components.SonoraBackgroundLayer
+import com.example.ui.components.buildRgbMenuPalette
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
+import com.example.ui.components.rememberAudioReactiveSnapshot
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import com.example.ui.theme.SonoraAmberStar
@@ -101,9 +108,11 @@ fun NowPlayingScreen(
     playback: PlaybackUiState,
     stats: ListeningStatsSummary,
     backgroundConfig: BackgroundConfig = BackgroundConfig(),
+    animatedThemeStyle: AnimatedThemeStyle = AnimatedThemeStyle.BASS_PULSE,
     lowPowerMode: Boolean = false,
     onClose: () -> Unit,
     onToggleStyle: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onMinimizeBubble: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenStats: () -> Unit,
@@ -124,16 +133,28 @@ fun NowPlayingScreen(
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
     val dragOffset = remember { Animatable(0f) }
+    val reactiveState = rememberAudioReactiveSnapshot(
+        style = animatedThemeStyle,
+        isPlaying = playback.isPlaying,
+        lowPowerMode = lowPowerMode,
+    )
+    val reactiveSnap = reactiveState.value
+    val rgb = remember(animatedThemeStyle, reactiveSnap) {
+        buildRgbMenuPalette(animatedThemeStyle, reactiveSnap)
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            // Absorb all taps/clicks so empty spots never fall through to the song list underneath
             .pointerInput(Unit) {
                 detectTapGestures { /* consume stray tap */ }
             },
     ) {
         SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
+        ReactiveThemeBackground(
+            style = animatedThemeStyle,
+            snapshotProvider = { reactiveState.value },
+        )
 
         Column(
             modifier = Modifier
@@ -186,13 +207,13 @@ fun NowPlayingScreen(
                         )
                     }
                     IconButton(
-                        onClick = onOpenAiTrackInsight,
-                        modifier = Modifier.testTag("now_playing_ai_button"),
+                        onClick = onOpenSettings,
+                        modifier = Modifier.testTag("now_playing_settings_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = "Analizar canción con IA",
-                            tint = SonoraIndigoBadge,
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Configuración",
+                            tint = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -228,8 +249,8 @@ fun NowPlayingScreen(
                             onDragEnd = {
                                 val finalDrag = dragOffset.value
                                 when {
-                                    finalDrag < -swipeThresholdPx -> onPrevious()
-                                    finalDrag > swipeThresholdPx -> onNext()
+                                    finalDrag < -swipeThresholdPx -> onNext()
+                                    finalDrag > swipeThresholdPx -> onPrevious()
                                 }
                                 scope.launch {
                                     dragOffset.animateTo(
@@ -262,9 +283,9 @@ fun NowPlayingScreen(
                             .alpha(indicatorAlpha),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Anterior",
-                            tint = SonoraMintAccent,
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = if (rgb.isActive) rgb.primary else SonoraMintAccent,
                             modifier = Modifier.padding(10.dp).size(26.dp),
                         )
                     }
@@ -278,9 +299,9 @@ fun NowPlayingScreen(
                             .alpha(indicatorAlpha),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Siguiente",
-                            tint = SonoraMintAccent,
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Anterior",
+                            tint = if (rgb.isActive) rgb.primary else SonoraMintAccent,
                             modifier = Modifier.padding(10.dp).size(26.dp),
                         )
                     }
@@ -299,8 +320,17 @@ fun NowPlayingScreen(
                             .shadow(
                                 28.dp,
                                 RoundedCornerShape(34.dp),
-                                ambientColor = SonoraIndigoBadge,
-                                spotColor = SonoraMintAccent,
+                                ambientColor = if (rgb.isActive) rgb.primary else SonoraIndigoBadge,
+                                spotColor = if (rgb.isActive) rgb.secondary else SonoraMintAccent,
+                            )
+                            .then(
+                                if (rgb.isActive) {
+                                    Modifier.border(
+                                        width = 2.5.dp,
+                                        brush = Brush.linearGradient(listOf(rgb.primary, rgb.secondary, rgb.tertiary)),
+                                        shape = RoundedCornerShape(34.dp),
+                                    )
+                                } else Modifier,
                             ),
                         contentAlignment = Alignment.Center,
                     ) {

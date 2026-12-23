@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Stop
@@ -129,6 +130,7 @@ fun ControlStudioScreen(
     onSelectEqPreset: (Int) -> Unit,
     onResetEq: () -> Unit,
     onOpenAiAssistant: () -> Unit,
+    onOpenSettings: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var customMinutesInput by remember { mutableStateOf("20") }
@@ -140,19 +142,32 @@ fun ControlStudioScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 SonoraCategoryBadge(size = 44.dp, icon = Icons.Outlined.GraphicEq)
                 Spacer(modifier = Modifier.width(12.dp))
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Control y Estadísticas",
                         style = MaterialTheme.typography.headlineMedium,
                         color = SonoraTextPrimary,
                     )
                     Text(
-                        text = "Tiempo escuchado, temporizador y burbuja flotante",
+                        text = "Audio, temas animados y ajustes",
                         style = MaterialTheme.typography.bodySmall,
                         color = SonoraTextSecondary,
+                    )
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("control_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = "Configuración",
+                        tint = SonoraMintAccent,
                     )
                 }
             }

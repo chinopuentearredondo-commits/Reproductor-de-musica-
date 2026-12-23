@@ -76,6 +76,17 @@ enum class NowPlayingStyle(val displayName: String) {
     COMPACT_WAVE("Onda"),
 }
 
+enum class AnimatedThemeStyle(
+    val displayName: String,
+    val subtitle: String,
+) {
+    NONE("Estático", "Sin animaciones reactivas (máximo ahorro)"),
+    BASS_PULSE("Pulso Bajo", "Halos y ondas al golpe de bajos y silencios"),
+    SONIC_AURORA("Aurora Sónica", "Luces fluidas que suben con el volumen"),
+    NEON_SPECTRUM("Espectro Neón", "Barras en tiempo real según el ritmo"),
+    RGB_FULL("RGB Gamer", "Animación RGB en todo el menú de reproducción"),
+}
+
 data class PerformanceConfig(
     val gameModeEnabled: Boolean = false,
     val autoOptimizeOnExit: Boolean = true,
@@ -161,6 +172,7 @@ data class UserPreferences(
     val sleepFadeOut: Boolean = true,
     val bubbleConfig: FloatingBubbleConfig = FloatingBubbleConfig(),
     val appThemeStyle: AppThemeStyle = AppThemeStyle.EMERALD_FOREST,
+    val animatedThemeStyle: AnimatedThemeStyle = AnimatedThemeStyle.BASS_PULSE,
     val backgroundConfig: BackgroundConfig = BackgroundConfig(),
     val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.COMPACT_WAVE,
     val performanceConfig: PerformanceConfig = PerformanceConfig(),

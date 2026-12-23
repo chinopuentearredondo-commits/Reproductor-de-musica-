@@ -83,6 +83,7 @@ import com.example.ui.screens.PipPlayerContent
 import com.example.ui.screens.QueuePlaylistsScreen
 import com.example.ui.screens.RenamePlaylistDialog
 import com.example.ui.screens.SearchScreen
+import com.example.ui.screens.SettingsBottomSheet
 import com.example.ui.screens.SleepTimerBottomSheet
 import com.example.ui.screens.ThemeStyleBottomSheet
 import com.example.ui.theme.SonoraBgForestMid
@@ -560,6 +561,7 @@ private fun SonoraMainRoot(
                             onRequestPermission = launchAudioPermission,
                             onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
                             onCreateDemoTracks = { viewModel.createDemoTracks() },
+                            onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
                         )
                     }
 
@@ -606,6 +608,7 @@ private fun SonoraMainRoot(
                             onSelectEqPreset = { viewModel.playbackController.applyEqualizerPreset(it) },
                             onResetEq = { viewModel.playbackController.resetEqualizer() },
                             onOpenAiAssistant = { showAiSheet = true },
+                            onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
                         )
                     }
 
@@ -705,6 +708,7 @@ private fun SonoraMainRoot(
                 NowPlayingWaveLayout(
                     playback = playback,
                     backgroundConfig = prefs.backgroundConfig,
+                    animatedThemeStyle = prefs.animatedThemeStyle,
                     selectedTab = selectedTab,
                     lowPowerMode = isLowPowerMode,
                     onSelectTab = { viewModel.selectTab(it) },
@@ -723,6 +727,7 @@ private fun SonoraMainRoot(
                         viewModel.selectTab(NavTab.CONTROL)
                     },
                     onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
+                    onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
                     onOpenAiTrackInsight = {
                         playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
                         showAiSheet = true
@@ -745,9 +750,11 @@ private fun SonoraMainRoot(
                     playback = playback,
                     stats = stats,
                     backgroundConfig = prefs.backgroundConfig,
+                    animatedThemeStyle = prefs.animatedThemeStyle,
                     lowPowerMode = isLowPowerMode,
                     onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                     onToggleStyle = { viewModel.toggleNowPlayingStyle() },
+                    onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },
                     onMinimizeBubble = {
                         if (hasOverlayPermission) {
                             onLaunchSystemBubbleNow()
@@ -855,9 +862,11 @@ private fun SonoraMainRoot(
         if (dialogs.showThemePickerSheet) {
             ThemeStyleBottomSheet(
                 currentStyle = prefs.appThemeStyle,
+                currentAnimatedTheme = prefs.animatedThemeStyle,
                 backgroundConfig = prefs.backgroundConfig,
                 nowPlayingStyle = prefs.nowPlayingStyle,
                 onSelectStyle = { viewModel.setAppThemeStyle(it) },
+                onSelectAnimatedTheme = { viewModel.setAnimatedThemeStyle(it) },
                 onSelectNowPlayingStyle = { viewModel.setNowPlayingStyle(it) },
                 onSelectBackgroundPreset = { viewModel.selectBackgroundPreset(it) },
                 onPickCustomBackground = launchBackgroundPicker,
@@ -867,6 +876,56 @@ private fun SonoraMainRoot(
                     viewModel.resetBackgroundConfig()
                 },
                 onDismiss = { viewModel.updateDialogs { it.copy(showThemePickerSheet = false) } },
+            )
+        }
+
+        if (dialogs.showSettingsSheet) {
+            SettingsBottomSheet(
+                currentThemeStyle = prefs.appThemeStyle,
+                currentAnimatedTheme = prefs.animatedThemeStyle,
+                nowPlayingStyle = prefs.nowPlayingStyle,
+                eqEnabled = equalizer.isEnabled,
+                sleepTimerActive = playback.sleepTimer.isActive,
+                autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
+                hasOverlayPermission = hasOverlayPermission,
+                performanceConfig = prefs.performanceConfig,
+                onSelectAnimatedTheme = { viewModel.setAnimatedThemeStyle(it) },
+                onSelectNowPlayingStyle = { viewModel.setNowPlayingStyle(it) },
+                onOpenThemesAndBackgrounds = {
+                    viewModel.updateDialogs { it.copy(showThemePickerSheet = true) }
+                },
+                onOpenDisplaySettings = {
+                    viewModel.updateDialogs { it.copy(showDisplaySettings = true) }
+                },
+                onOpenEqualizer = {
+                    viewModel.playbackController.setNowPlayingOpen(false)
+                    viewModel.selectTab(NavTab.CONTROL)
+                },
+                onOpenSleepTimer = {
+                    viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) }
+                },
+                onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
+                onCustomizeBubble = { showBubbleCustomizer = true },
+                onRequestOverlayPermission = onRequestOverlayPermission,
+                onToggleGameMode = { viewModel.setGameModeEnabled(it) },
+                onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
+                onOpenAppBatterySettings = {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                    runCatching { context.startActivity(intent) }
+                },
+                onOpenFolders = {
+                    viewModel.updateDialogs { it.copy(showFolderPicker = true) }
+                },
+                onRescanLibrary = { viewModel.rescanLibrary() },
+                onOpenMostPlayed = {
+                    viewModel.playbackController.setNowPlayingOpen(false)
+                    viewModel.openMostPlayedSongs()
+                },
+                onOpenAiAssistant = { showAiSheet = true },
+                onDismiss = { viewModel.updateDialogs { it.copy(showSettingsSheet = false) } },
             )
         }
 

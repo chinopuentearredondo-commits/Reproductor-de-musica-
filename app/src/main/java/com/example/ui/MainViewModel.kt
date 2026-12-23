@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AnimatedThemeStyle
 import com.example.data.AppThemeStyle
 import com.example.data.AudioFolder
 import com.example.data.AudioTrack
@@ -59,6 +60,7 @@ data class DialogsState(
     val showRenamePlaylist: PlaylistSummary? = null,
     val showAddToPlaylistSheet: List<String>? = null,
     val showThemePickerSheet: Boolean = false,
+    val showSettingsSheet: Boolean = false,
 )
 
 class MainViewModel(
@@ -330,6 +332,13 @@ class MainViewModel(
         viewModelScope.launch {
             preferences.setAppThemeStyle(style)
             _messages.tryEmit("Estilo: ${style.displayName}")
+        }
+    }
+
+    fun setAnimatedThemeStyle(style: AnimatedThemeStyle) {
+        viewModelScope.launch {
+            preferences.setAnimatedThemeStyle(style)
+            _messages.tryEmit("Tema animado: ${style.displayName}")
         }
     }
 
@@ -628,7 +637,7 @@ class MainViewModel(
         if (d.showContextMenu || d.showListOptionsSheet || d.showDisplaySettings ||
             d.showFolderPicker || d.showSleepTimerSheet || d.showCreatePlaylistDialog ||
             d.showRenamePlaylist != null || d.showAddToPlaylistSheet != null ||
-            d.showThemePickerSheet
+            d.showThemePickerSheet || d.showSettingsSheet
         ) {
             _dialogs.value = DialogsState()
             return true

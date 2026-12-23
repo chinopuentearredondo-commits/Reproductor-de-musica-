@@ -76,8 +76,8 @@ fun MiniPlayerBar(
                     onDragStart = { dragAccum = 0f },
                     onHorizontalDrag = { _, delta -> dragAccum += delta },
                     onDragEnd = {
-                        if (dragAccum < -90f) onSkipPrevious()
-                        else if (dragAccum > 90f) onSkipNext()
+                        if (dragAccum < -90f) onSkipNext()
+                        else if (dragAccum > 90f) onSkipPrevious()
                         dragAccum = 0f
                     },
                 )

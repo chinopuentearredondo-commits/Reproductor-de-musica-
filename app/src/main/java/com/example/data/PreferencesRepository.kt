@@ -40,6 +40,7 @@ class PreferencesRepository(private val context: Context) {
 
         // Theme style
         val APP_THEME_STYLE = stringPreferencesKey("app_theme_style")
+        val ANIMATED_THEME_STYLE = stringPreferencesKey("animated_theme_style")
 
         // Background customization keys
         val BG_PRESET = stringPreferencesKey("bg_preset")
@@ -77,6 +78,10 @@ class PreferencesRepository(private val context: Context) {
         val themeStyle = prefs[Keys.APP_THEME_STYLE]?.let { name ->
             AppThemeStyle.entries.firstOrNull { it.name == name }
         } ?: AppThemeStyle.EMERALD_FOREST
+
+        val animatedTheme = prefs[Keys.ANIMATED_THEME_STYLE]?.let { name ->
+            AnimatedThemeStyle.entries.firstOrNull { it.name == name }
+        } ?: AnimatedThemeStyle.BASS_PULSE
 
         val bgPreset = prefs[Keys.BG_PRESET]?.let { name ->
             BackgroundPreset.entries.firstOrNull { it.name == name }
@@ -116,6 +121,7 @@ class PreferencesRepository(private val context: Context) {
                 usePipFallback = prefs[Keys.BUBBLE_USE_PIP_FALLBACK] ?: false,
             ),
             appThemeStyle = themeStyle,
+            animatedThemeStyle = animatedTheme,
             backgroundConfig = BackgroundConfig(
                 preset = bgPreset,
                 customImagePath = prefs[Keys.BG_CUSTOM_PATH],
@@ -195,6 +201,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAppThemeStyle(style: AppThemeStyle) {
         context.sonoraDataStore.edit { it[Keys.APP_THEME_STYLE] = style.name }
+    }
+
+    suspend fun setAnimatedThemeStyle(style: AnimatedThemeStyle) {
+        context.sonoraDataStore.edit { it[Keys.ANIMATED_THEME_STYLE] = style.name }
     }
 
     suspend fun saveBackgroundConfig(config: BackgroundConfig) {

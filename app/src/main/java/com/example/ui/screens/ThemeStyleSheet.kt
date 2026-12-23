@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -59,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.R
+import com.example.data.AnimatedThemeStyle
 import com.example.data.AppThemeStyle
 import com.example.data.BackgroundConfig
 import com.example.data.BackgroundPreset
@@ -79,9 +81,11 @@ import java.io.File
 @Composable
 fun ThemeStyleBottomSheet(
     currentStyle: AppThemeStyle,
+    currentAnimatedTheme: AnimatedThemeStyle = AnimatedThemeStyle.BASS_PULSE,
     backgroundConfig: BackgroundConfig,
     nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.COMPACT_WAVE,
     onSelectStyle: (AppThemeStyle) -> Unit,
+    onSelectAnimatedTheme: (AnimatedThemeStyle) -> Unit = {},
     onSelectNowPlayingStyle: (NowPlayingStyle) -> Unit = {},
     onSelectBackgroundPreset: (BackgroundPreset) -> Unit,
     onPickCustomBackground: () -> Unit,
@@ -140,6 +144,100 @@ fun ThemeStyleBottomSheet(
                     .heightIn(max = 500.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // SECTION 0: Audio-reactive animated themes (incl. full RGB Gamer)
+                item(key = "animated_themes_section") {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = SonoraSurfaceCard,
+                        border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoFixHigh,
+                                    contentDescription = null,
+                                    tint = SonoraMintAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Temas animados al ritmo",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = SonoraTextPrimary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Reaccionan a bajos, silencios y subidas de volumen en tiempo real",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraTextSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(AnimatedThemeStyle.entries, key = { it.name }) { style ->
+                                    val selected = style == currentAnimatedTheme
+                                    val swatchBrush = when (style) {
+                                        AnimatedThemeStyle.NONE -> Brush.linearGradient(listOf(SonoraSurfacePill, SonoraSurfacePillBorder))
+                                        AnimatedThemeStyle.BASS_PULSE -> Brush.linearGradient(listOf(Color(0xFF00D09C), Color(0xFF536DFE)))
+                                        AnimatedThemeStyle.SONIC_AURORA -> Brush.linearGradient(listOf(Color(0xFF38F9D7), Color(0xFF43E97B), Color(0xFF667EEA)))
+                                        AnimatedThemeStyle.NEON_SPECTRUM -> Brush.linearGradient(listOf(Color(0xFF00F2FE), Color(0xFF4FACFE), Color(0xFF7B2FF7)))
+                                        AnimatedThemeStyle.RGB_FULL -> Brush.linearGradient(listOf(Color(0xFFFF3366), Color(0xFFFFCC00), Color(0xFF00FFAA), Color(0xFF3399FF), Color(0xFFCC33FF)))
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = if (selected) SonoraIndigoBadge.copy(alpha = 0.25f) else SonoraSurfacePill,
+                                        border = BorderStroke(
+                                            if (selected) 1.8.dp else 1.dp,
+                                            if (selected) SonoraMintAccent else SonoraSurfacePillBorder,
+                                        ),
+                                        modifier = Modifier
+                                            .width(120.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { onSelectAnimatedTheme(style) }
+                                            .testTag("anim_theme_${style.name.lowercase()}"),
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp)) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(34.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(swatchBrush),
+                                                contentAlignment = Alignment.TopEnd,
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.CheckCircle,
+                                                        contentDescription = "Activo",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.padding(4.dp).size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(
+                                                text = style.displayName,
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = SonoraTextPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = style.subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = SonoraTextMuted,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // SECTION 1: Customizable Background Wallpapers & Photo Picker
                 item(key = "bg_section") {
                     Surface(
