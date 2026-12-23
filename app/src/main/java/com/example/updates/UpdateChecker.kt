@@ -30,7 +30,7 @@ sealed interface UpdateStatus {
 data class UpdateUiState(
     val installedVersionName: String = BuildConfig.VERSION_NAME,
     val installedVersionCode: Int = BuildConfig.VERSION_CODE,
-    val githubRepo: String = BuildConfig.GITHUB_REPO,
+    val githubRepo: String = BuildConfig.GITHUB_REPO.ifBlank { UpdateChecker.DEFAULT_GITHUB_REPO },
     val autoCheckEnabled: Boolean = true,
     val lastCheckMs: Long = 0L,
     val status: UpdateStatus = UpdateStatus.Idle,
@@ -43,7 +43,7 @@ class UpdateRepository(context: Context) {
     fun loadGithubRepo(): String {
         val saved = prefs.getString(KEY_GITHUB_REPO, null)?.trim()
         if (!saved.isNullOrBlank()) return saved
-        return BuildConfig.GITHUB_REPO.trim()
+        return BuildConfig.GITHUB_REPO.trim().ifBlank { UpdateChecker.DEFAULT_GITHUB_REPO }
     }
 
     fun saveGithubRepo(repo: String) {
@@ -118,6 +118,7 @@ sealed class UpdateCheckResult {
 
 object UpdateChecker {
 
+    const val DEFAULT_GITHUB_REPO = "chinopuentearredondo-commits/Reproductor-de-musica-"
     private val REPO_REGEX = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 10_000

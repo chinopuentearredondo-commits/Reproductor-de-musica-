@@ -8,6 +8,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -51,7 +55,7 @@ jobs:
         run: |
           BASE_VERSION_CODE="$(grep -oE '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' || true)"
           if [ -z "$BASE_VERSION_CODE" ]; then
-            BASE_VERSION_CODE=19
+            BASE_VERSION_CODE=21
           fi
           VERSION_CODE=$((BASE_VERSION_CODE + GITHUB_RUN_NUMBER))
           VERSION_NAME="${BASE_VERSION_CODE}.${GITHUB_RUN_NUMBER}"
