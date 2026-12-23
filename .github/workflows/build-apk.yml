@@ -42,16 +42,21 @@ jobs:
             cp .env.example .env
           fi
 
-      - name: Calcular versión monótona y detectar modo de firma
+      - name: Calcular versión dinámica desde Gradle y detectar firma
         id: meta
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          VERSION_CODE=$((18 + GITHUB_RUN_NUMBER))
-          VERSION_NAME="18.${GITHUB_RUN_NUMBER}"
+          BASE_VERSION_CODE="$(grep -oE '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' || true)"
+          if [ -z "$BASE_VERSION_CODE" ]; then
+            BASE_VERSION_CODE=19
+          fi
+          VERSION_CODE=$((BASE_VERSION_CODE + GITHUB_RUN_NUMBER))
+          VERSION_NAME="${BASE_VERSION_CODE}.${GITHUB_RUN_NUMBER}"
           TAG="v${VERSION_NAME}"
+          echo "base_version_code=${BASE_VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
@@ -64,21 +69,30 @@ jobs:
             echo "::warning::Secrets de Release no configurados (UPLOAD_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Se usará la llave fija debug.keystore.base64 del repositorio para NO cambiar la firma entre actualizaciones."
           fi
 
-      - name: Preparar keystore permanente (nunca generar llave aleatoria)
+      - name: Preparar y validar keystore permanente
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
         run: |
           if [ "$BUILD_MODE" = "release" ]; then
             printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks"
-            echo "Llave Release decodificada en my-upload-key.jks"
+            keytool -list -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" -storepass "$STORE_PASSWORD" >/dev/null || {
+              echo "::error::No se pudo abrir my-upload-key.jks. Verifica UPLOAD_KEYSTORE_BASE64 y STORE_PASSWORD en GitHub Secrets."
+              exit 1
+            }
+            echo "Llave Release validada en my-upload-key.jks"
           else
             if [ ! -f "debug.keystore.base64" ]; then
               echo "::error::No se encontró debug.keystore.base64 y faltan los Secrets de Release. Se detiene la compilación para evitar generar una firma aleatoria que rompa las actualizaciones."
               exit 1
             fi
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
-            echo "Llave fija decodificada desde debug.keystore.base64"
+            keytool -list -keystore debug.keystore -storepass android >/dev/null || {
+              echo "::error::El archivo debug.keystore.base64 no pudo decodificarse correctamente."
+              exit 1
+            }
+            echo "Llave fija validada desde debug.keystore.base64"
           fi
 
       - name: Compilar APK (Android 7.0+)
@@ -104,27 +118,41 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk Music-3000.apk
           fi
 
+          if [ ! -s "Music-3000.apk" ]; then
+            echo "::error::No se generó Music-3000.apk."
+            exit 1
+          fi
+
           sha256sum Music-3000.apk > Music-3000.apk.sha256
           cat Music-3000.apk.sha256
 
-      - name: Verificar firma y publicar resumen
+      - name: Verificar firma, metadatos y publicar resumen
         env:
           BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
           VERSION_CODE: ${{ steps.meta.outputs.version_code }}
           VERSION_NAME: ${{ steps.meta.outputs.version_name }}
+          TAG: ${{ steps.meta.outputs.tag }}
         run: |
-          APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
+          APKSIGNER="$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          AAPT2="$(ls -1 "$ANDROID_HOME"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -n 1 || true)"
           CERT_INFO="No disponible"
+          BADGING_INFO="Versión esperada: ${VERSION_NAME} (código ${VERSION_CODE})"
           if [ -n "$APKSIGNER" ]; then
             CERT_INFO="$("$APKSIGNER" verify --print-certs Music-3000.apk | head -n 6)"
+          fi
+          if [ -n "$AAPT2" ]; then
+            BADGING_INFO="$("$AAPT2" dump badging Music-3000.apk | grep -E '^package:' | head -n 1 || echo "$BADGING_INFO")"
           fi
           SHA256_LINE="$(cat Music-3000.apk.sha256)"
 
           {
             echo "## Resumen de compilación · Music 3000"
             echo "- **Versión**: \`${VERSION_NAME}\` (\`versionCode = ${VERSION_CODE}\`)"
-            echo "- **Modo**: \`${BUILD_MODE}\`"
+            echo "- **Etiquetas publicadas**: \`${TAG}\` (marcada como Latest) y \`latest\` (enlace fijo)"
+            echo "- **Modo de firma**: \`${BUILD_MODE}\`"
+            echo "- **Paquete APK**: \`${BADGING_INFO}\`"
             echo "- **SHA-256 APK**: \`${SHA256_LINE}\`"
+            echo "- **Commit**: \`${GITHUB_SHA}\`"
             echo ""
             echo "### Huella del certificado de firma"
             echo '```text'
@@ -150,7 +178,7 @@ jobs:
             Music-3000.apk.sha256
           retention-days: 30
 
-      - name: Publicar APK versionado en Releases
+      - name: Publicar APK en Release versionado y actualizar etiqueta fija latest
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -159,24 +187,49 @@ jobs:
           BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
         run: |
           SHA256_VAL="$(awk '{print $1}' Music-3000.apk.sha256)"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
           if [ "$BUILD_MODE" = "release" ]; then
             MODE_LABEL="Release firmado (sin modo depuración)"
           else
-            MODE_LABEL="Firma fija temporal (agrega Secrets de Release para reducir alertas de Play Protect)"
+            MODE_LABEL="Firma fija temporal desde debug.keystore.base64 (agrega Secrets de Release para reducir alertas de Play Protect)"
           fi
-          NOTES="Actualización automática de Music 3000 v${VERSION_NAME} (código ${VERSION_CODE}).
+          NOTES="$(printf '%s\n' \
+            "Actualización automática de **Music 3000 v${VERSION_NAME}** (código \`${VERSION_CODE}\`)." \
+            "" \
+            "- **Fecha**: ${BUILD_DATE}" \
+            "- **Commit**: \`${GITHUB_SHA:0:7}\`" \
+            "- **Compilación**: ${MODE_LABEL}" \
+            "- **Compatibilidad**: Android 7.0 (API 24) o superior" \
+            "- **SHA-256**: \`${SHA256_VAL}\`" \
+            "" \
+            "> Instala este APK **encima** de tu versión anterior (no necesitas desinstalar mientras uses la misma llave de firma).")"
 
-- **Compilación**: ${MODE_LABEL}
-- **Compatibilidad**: Android 7.0 (API 24) o superior
-- **SHA-256**: \`${SHA256_VAL}\`
-
-> Instala este APK **encima** de tu versión anterior (no necesitas desinstalar mientras uses la misma llave de firma)."
-
+          # 1. Release versionado (marcado como --latest para Ajustes -> Actualizaciones)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" Music-3000.apk Music-3000.apk.sha256 --clobber
-          else
-            gh release create "$TAG" Music-3000.apk Music-3000.apk.sha256 \
+            gh release edit "$TAG" \
               --title "Music 3000 v${VERSION_NAME}" \
               --notes "$NOTES" \
               --latest
+          else
+            gh release create "$TAG" Music-3000.apk Music-3000.apk.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "Music 3000 v${VERSION_NAME}" \
+              --notes "$NOTES" \
+              --latest
+          fi
+
+          # 2. Etiqueta fija "latest" (mantiene actualizados enlaces directos /releases/download/latest/Music-3000.apk)
+          if gh release view "latest" >/dev/null 2>&1; then
+            gh release upload "latest" Music-3000.apk Music-3000.apk.sha256 --clobber
+            gh release edit "latest" \
+              --title "Music 3000 (Última: v${VERSION_NAME})" \
+              --notes "$NOTES" \
+              --latest=false
+          else
+            gh release create "latest" Music-3000.apk Music-3000.apk.sha256 \
+              --target "$GITHUB_SHA" \
+              --title "Music 3000 (Última: v${VERSION_NAME})" \
+              --notes "$NOTES" \
+              --latest=false
           fi

@@ -46,3 +46,13 @@ A partir de ese momento, cada compilación en **GitHub Actions**:
 - Si antes instalaste un APK antiguo firmado con la llave aleatoria anterior, Android te pedirá **desinstalar una sola vez** antes de instalar el primer APK con tu llave fija.
 - Desde entonces, **todas las versiones siguientes se actualizan encima sin perder tus datos**.
 - Mientras aún no configures los 3 Secrets anteriores, GitHub Actions usa la llave fija `debug.keystore.base64` del repositorio (nunca una aleatoria) para que la firma no vuelva a cambiar.
+
+## 5. Si Releases sigue mostrando el APK antiguo
+
+1. **Sincroniza los cambios con GitHub**: los cambios hechos en AI Studio deben enviarse (Push/Sync) a la rama `main` o `master` de tu repositorio para que Actions se ejecute.
+2. **Verifica los permisos de Actions**: en GitHub ve a **Settings → Actions → General → Workflow permissions**, activa **Read and write permissions** y pulsa **Save**.
+3. **Ejecuta la compilación si hace falta**: abre la pestaña **Actions → Compilar APK de Music 3000 → Run workflow**.
+4. **Enlaces actualizados automáticamente**:
+   - **Última versión etiquetada** (`v<n>.<run>`, usada por **Ajustes → Actualizaciones**): `/releases/latest`
+   - **Enlace directo fijo**: `/releases/download/latest/Music-3000.apk`
+
