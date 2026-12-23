@@ -232,7 +232,61 @@ fun CreatePlaylistDialog(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Button(
-                        onClick = { onConfirm(name.ifBlank { "Mi lista" }) },
+                        onClick = { onConfirm(name.trim().ifBlank { "Mi lista" }) },
+                        colors = ButtonDefaults.buttonColors(containerColor = SonoraIndigoBadge),
+                        shape = RoundedCornerShape(18.dp),
+                    ) {
+                        Text(stringResource(R.string.action_save))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RenamePlaylistDialog(
+    playlist: PlaylistSummary,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var name by remember(playlist.id) { mutableStateOf(playlist.name) }
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = SonoraSurfaceSheet,
+            border = BorderStroke(1.dp, SonoraDivider),
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = "Renombrar lista",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = SonoraTextPrimary,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    placeholder = { Text(stringResource(R.string.playlist_name_hint)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_cancel), color = SonoraTextSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            val clean = name.trim()
+                            if (clean.isNotEmpty()) onConfirm(clean)
+                        },
+                        enabled = name.trim().isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = SonoraIndigoBadge),
                         shape = RoundedCornerShape(18.dp),
                     ) {

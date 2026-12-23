@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.MusicAiViewModel
 import com.example.ai.configureAppCheck
 import com.example.data.NavTab
+import com.example.data.PlaylistIoManager
 import com.example.playback.FloatingBubbleService
 import com.example.ui.MainViewModel
 import com.example.ui.components.DisplaySettingsDialog
@@ -74,8 +75,10 @@ import com.example.ui.screens.MusicAiBottomSheet
 import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PipPlayerContent
 import com.example.ui.screens.QueuePlaylistsScreen
+import com.example.ui.screens.RenamePlaylistDialog
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SleepTimerBottomSheet
+import com.example.ui.screens.ThemeStyleBottomSheet
 import com.example.ui.theme.SonoraBgForestMid
 import com.example.ui.theme.SonoraBgForestTop
 import com.example.ui.theme.SonoraBgObsidian
@@ -140,7 +143,8 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
-            SonoraTheme {
+            val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
+            SonoraTheme(style = prefs.appThemeStyle) {
                 val playback by viewModel.playbackState.collectAsStateWithLifecycle()
                 val isPip by inPipMode
                 val hasOverlay by hasOverlayPermissionState
@@ -348,10 +352,12 @@ private fun SonoraMainRoot(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchFormat by viewModel.searchFormatFilter.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val mostPlayedTracks by viewModel.mostPlayedTracks.collectAsStateWithLifecycle()
     val aiAssistantState by aiViewModel.assistantState.collectAsStateWithLifecycle()
     val aiPlaylistState by aiViewModel.playlistState.collectAsStateWithLifecycle()
     var showAiSheet by remember { mutableStateOf(false) }
     var showBubbleCustomizer by remember { mutableStateOf(false) }
+    var pendingExportText by remember { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     var requestedInitialPerm by remember { mutableStateOf(false) }
@@ -402,6 +408,50 @@ private fun SonoraMainRoot(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris: List<Uri> ->
         viewModel.importAudioFiles(uris)
+    }
+
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri: Uri? ->
+        val content = pendingExportText
+        pendingExportText = null
+        if (uri != null && content != null) {
+            val ok = PlaylistIoManager.writeTextToUri(context, uri, content)
+            viewModel.showMessage(
+                if (ok) "Lista exportada correctamente (.json)" else "No se pudo guardar el archivo",
+            )
+        }
+    }
+
+    val exportM3uLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("audio/x-mpegurl"),
+    ) { uri: Uri? ->
+        val content = pendingExportText
+        pendingExportText = null
+        if (uri != null && content != null) {
+            val ok = PlaylistIoManager.writeTextToUri(context, uri, content)
+            viewModel.showMessage(
+                if (ok) "Lista exportada correctamente (.m3u8)" else "No se pudo guardar el archivo",
+            )
+        }
+    }
+
+    val importPlaylistLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        val fallbackName = uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringBeforeLast('.')
+            ?.ifBlank { "Lista importada" }
+            ?: "Lista importada"
+        val parsed = PlaylistIoManager.readAndParsePlaylists(
+            context = context,
+            uri = uri,
+            fallbackName = fallbackName,
+            allTracks = allRawTracks,
+        )
+        viewModel.importPlaylists(parsed)
     }
 
     BackHandler(enabled = true) {
@@ -461,6 +511,10 @@ private fun SonoraMainRoot(
                             onOpenArtist = { viewModel.openArtistFilter(it) },
                             onOpenFormat = { viewModel.openFormatFilter(it) },
                             onOpenRated = { viewModel.openRatedSongs() },
+                            onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
+                            onRemoveFromActivePlaylist = { plId, trackId ->
+                                viewModel.removeTrackFromPlaylist(plId, trackId)
+                            },
                             onTrackClick = { track ->
                                 if (isSelectionMode) {
                                     viewModel.toggleTrackSelected(track.id)
@@ -486,6 +540,7 @@ private fun SonoraMainRoot(
                             },
                             onOpenContextMenu = { viewModel.updateDialogs { it.copy(showContextMenu = true) } },
                             onOpenAiAssistant = { showAiSheet = true },
+                            onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
                             onRequestPermission = launchAudioPermission,
                             onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
                             onCreateDemoTracks = { viewModel.createDemoTracks() },
@@ -500,7 +555,11 @@ private fun SonoraMainRoot(
                             equalizer = equalizer,
                             autoFloatingBubble = prefs.autoFloatingBubbleOnExit,
                             bubbleConfig = prefs.bubbleConfig,
+                            currentThemeStyle = prefs.appThemeStyle,
                             hasOverlayPermission = hasOverlayPermission,
+                            onSelectThemeStyle = { viewModel.setAppThemeStyle(it) },
+                            onOpenThemesSheet = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
+                            onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
                             onToggleAutoBubble = { viewModel.setAutoFloatingBubble(it) },
                             onCustomizeBubble = { showBubbleCustomizer = true },
                             onRequestOverlayPermission = onRequestOverlayPermission,
@@ -515,7 +574,11 @@ private fun SonoraMainRoot(
                             onResetStats = { viewModel.resetListeningStats() },
                             onToggleEq = { viewModel.playbackController.setEqualizerEnabled(it) },
                             onSetEqBand = { idx, level -> viewModel.playbackController.setEqualizerBandLevel(idx, level) },
+                            onSetEqBassBoost = { viewModel.playbackController.setEqualizerBassBoost(it) },
+                            onSetEqPreampDb = { viewModel.playbackController.setEqualizerPreampDb(it) },
+                            onSetEqVirtualizer = { viewModel.playbackController.setEqualizerVirtualizer(it) },
                             onSelectEqPreset = { viewModel.playbackController.applyEqualizerPreset(it) },
+                            onResetEq = { viewModel.playbackController.resetEqualizer() },
                             onOpenAiAssistant = { showAiSheet = true },
                         )
                     }
@@ -540,12 +603,34 @@ private fun SonoraMainRoot(
                         QueuePlaylistsScreen(
                             playback = playback,
                             playlists = playlists,
+                            mostPlayedCount = mostPlayedTracks.size,
                             displayOptions = prefs.displayOptions,
                             onPlayQueueIndex = { viewModel.playbackController.playTrackAtQueueIndex(it) },
                             onRemoveFromQueue = { viewModel.playbackController.removeTrackFromQueue(it) },
                             onClearQueue = { viewModel.playbackController.clearQueue() },
+                            onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
                             onCreatePlaylist = { viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = true) } },
+                            onImportPlaylists = {
+                                importPlaylistLauncher.launch(
+                                    arrayOf("application/json", "audio/x-mpegurl", "audio/mpegurl", "text/plain", "*/*"),
+                                )
+                            },
+                            onExportAllPlaylists = {
+                                pendingExportText = PlaylistIoManager.buildAllPlaylistsJson(playlists, allRawTracks)
+                                exportJsonLauncher.launch("music3000_listas.json")
+                            },
                             onOpenPlaylist = { viewModel.openPlaylist(it) },
+                            onRenamePlaylist = { pl ->
+                                viewModel.updateDialogs { it.copy(showRenamePlaylist = pl) }
+                            },
+                            onExportPlaylistJson = { pl ->
+                                pendingExportText = PlaylistIoManager.buildPlaylistJson(pl, allRawTracks)
+                                exportJsonLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.json")
+                            },
+                            onExportPlaylistM3u = { pl ->
+                                pendingExportText = PlaylistIoManager.buildPlaylistM3u(pl, allRawTracks)
+                                exportM3uLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.m3u8")
+                            },
                             onDeletePlaylist = { viewModel.deletePlaylist(it) },
                         )
                     }
@@ -634,6 +719,7 @@ private fun SonoraMainRoot(
                 onListOptions = { viewModel.updateDialogs { it.copy(showListOptionsSheet = true) } },
                 onSleepTimer = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) } },
                 onListeningStats = { viewModel.selectTab(NavTab.CONTROL) },
+                onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
             )
         }
 
@@ -685,6 +771,22 @@ private fun SonoraMainRoot(
             CreatePlaylistDialog(
                 onConfirm = { name -> viewModel.createPlaylist(name, dialogs.showAddToPlaylistSheet ?: emptyList()) },
                 onDismiss = { viewModel.updateDialogs { it.copy(showCreatePlaylistDialog = false) } },
+            )
+        }
+
+        dialogs.showRenamePlaylist?.let { target ->
+            RenamePlaylistDialog(
+                playlist = target,
+                onConfirm = { newName -> viewModel.renamePlaylist(target.id, newName) },
+                onDismiss = { viewModel.updateDialogs { it.copy(showRenamePlaylist = null) } },
+            )
+        }
+
+        if (dialogs.showThemePickerSheet) {
+            ThemeStyleBottomSheet(
+                currentStyle = prefs.appThemeStyle,
+                onSelectStyle = { viewModel.setAppThemeStyle(it) },
+                onDismiss = { viewModel.updateDialogs { it.copy(showThemePickerSheet = false) } },
             )
         }
 

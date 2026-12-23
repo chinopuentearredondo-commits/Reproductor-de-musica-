@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AppThemeStyle
 import com.example.data.AudioTrack
 import com.example.data.EqualizerState
 import com.example.data.FloatingBubbleConfig
@@ -77,10 +79,12 @@ import com.example.ui.components.formatClockHms
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
 import com.example.ui.theme.SonoraAmberStar
+import com.example.ui.theme.SonoraBgForestMid
 import com.example.ui.theme.SonoraCoralAlert
 import com.example.ui.theme.SonoraDivider
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
+import com.example.ui.theme.SonoraPalettes
 import com.example.ui.theme.SonoraSurfaceCard
 import com.example.ui.theme.SonoraSurfacePill
 import com.example.ui.theme.SonoraSurfacePillBorder
@@ -96,7 +100,11 @@ fun ControlStudioScreen(
     equalizer: EqualizerState,
     autoFloatingBubble: Boolean,
     bubbleConfig: FloatingBubbleConfig,
+    currentThemeStyle: AppThemeStyle,
     hasOverlayPermission: Boolean,
+    onSelectThemeStyle: (AppThemeStyle) -> Unit,
+    onOpenThemesSheet: () -> Unit,
+    onOpenMostPlayed: () -> Unit,
     onToggleAutoBubble: (Boolean) -> Unit,
     onCustomizeBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
@@ -109,7 +117,11 @@ fun ControlStudioScreen(
     onResetStats: () -> Unit,
     onToggleEq: (Boolean) -> Unit,
     onSetEqBand: (Short, Short) -> Unit,
+    onSetEqBassBoost: (Int) -> Unit,
+    onSetEqPreampDb: (Float) -> Unit,
+    onSetEqVirtualizer: (Int) -> Unit,
     onSelectEqPreset: (Int) -> Unit,
+    onResetEq: () -> Unit,
     onOpenAiAssistant: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -185,6 +197,83 @@ fun ControlStudioScreen(
             }
         }
 
+        // 0.5 ESTILOS Y TEMAS
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SonoraSurfaceCard.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, SonoraDivider),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Outlined.Palette, contentDescription = null, tint = SonoraMintAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Estilos y temas",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SonoraTextPrimary,
+                                )
+                                Text(
+                                    text = "Activo: ${currentThemeStyle.displayName}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SonoraTextSecondary,
+                                )
+                            }
+                        }
+                        TextButton(onClick = onOpenThemesSheet) {
+                            Text("Ver todos", color = SonoraMintAccent)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(AppThemeStyle.entries) { style ->
+                            val palette = SonoraPalettes.forStyle(style)
+                            val active = style == currentThemeStyle
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (active) SonoraIndigoBadge.copy(alpha = 0.25f) else SonoraSurfacePill,
+                                border = BorderStroke(
+                                    if (active) 1.5.dp else 1.dp,
+                                    if (active) SonoraMintAccent else SonoraSurfacePillBorder,
+                                ),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onSelectThemeStyle(style) }
+                                    .testTag("style_chip_${style.name.lowercase()}"),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(14.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                Brush.linearGradient(listOf(palette.indigoBadge, palette.mintAccent)),
+                                            ),
+                                    )
+                                    Text(
+                                        text = style.displayName.substringBefore(" "),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = SonoraTextPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. BURBUJA FLOTANTE SOBRE OTRAS APPS
         item {
             Surface(
@@ -193,7 +282,7 @@ fun ControlStudioScreen(
                 border = BorderStroke(
                     1.dp,
                     if (hasOverlayPermission && autoFloatingBubble) SonoraMintAccent.copy(alpha = 0.45f)
-                    else Color(0xFF2B362E),
+                    else SonoraDivider,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -343,7 +432,7 @@ fun ControlStudioScreen(
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = SonoraSurfaceCard.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, Color(0xFF2B362E)),
+                border = BorderStroke(1.dp, SonoraDivider),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
@@ -373,7 +462,7 @@ fun ControlStudioScreen(
                     // Big live session counter
                     Surface(
                         shape = RoundedCornerShape(18.dp),
-                        color = Color(0xFF121A15),
+                        color = SonoraBgForestMid,
                         border = BorderStroke(1.dp, SonoraDivider),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -463,18 +552,27 @@ fun ControlStudioScreen(
                     }
 
                     // Top played songs
-                    val topTracks = allTracks.filter { it.totalListenedMs > 0L }
-                        .sortedByDescending { it.totalListenedMs }
-                        .take(3)
-                    if (topTracks.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(14.dp))
+                    val topTracks = allTracks
+                        .filter { it.playCount > 0 || it.totalListenedMs > 0L }
+                        .sortedWith(compareByDescending<AudioTrack> { it.playCount }.thenByDescending { it.totalListenedMs })
+                        .take(5)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
                         Text(
                             text = "Más escuchadas",
                             style = MaterialTheme.typography.labelLarge,
                             color = SonoraTextSecondary,
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        topTracks.forEach { t ->
+                        TextButton(onClick = onOpenMostPlayed) {
+                            Text("Ver lista completa", color = SonoraMintAccent)
+                        }
+                    }
+                    if (topTracks.isNotEmpty()) {
+                        topTracks.forEachIndexed { idx, t ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -483,7 +581,7 @@ fun ControlStudioScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = t.title,
+                                    text = "${idx + 1}. ${t.title}",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = SonoraTextPrimary,
                                     maxLines = 1,
@@ -492,12 +590,18 @@ fun ControlStudioScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = formatListeningHuman(t.totalListenedMs),
+                                    text = "${t.playCount}× • ${formatListeningHuman(t.totalListenedMs)}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = SonoraMintAccent,
                                 )
                             }
                         }
+                    } else {
+                        Text(
+                            text = "Reproduce tus canciones favoritas para ver tu ranking aquí.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SonoraTextMuted,
+                        )
                     }
                 }
             }
@@ -510,7 +614,7 @@ fun ControlStudioScreen(
                 color = SonoraSurfaceCard.copy(alpha = 0.94f),
                 border = BorderStroke(
                     1.dp,
-                    if (sleep.isActive) SonoraIndigoBadge.copy(alpha = 0.6f) else Color(0xFF2B362E),
+                    if (sleep.isActive) SonoraIndigoBadge.copy(alpha = 0.6f) else SonoraDivider,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -658,12 +762,15 @@ fun ControlStudioScreen(
             }
         }
 
-        // 4. ECUALIZADOR DE DISPOSITIVO
+        // 4. ECUALIZADOR DSP EN TIEMPO REAL
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = SonoraSurfaceCard.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, Color(0xFF2B362E)),
+                border = BorderStroke(
+                    1.dp,
+                    if (equalizer.isEnabled) SonoraMintAccent.copy(alpha = 0.5f) else SonoraDivider,
+                ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
@@ -672,77 +779,166 @@ fun ControlStudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = stringResource(R.string.eq_title),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = SonoraTextPrimary,
-                        )
-                        if (equalizer.isAvailable) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = stringResource(R.string.eq_title),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                text = if (equalizer.isEnabled) "DSP activo en tiempo real"
+                                else "Desactivado • pulsa para ecualizar",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (equalizer.isEnabled) SonoraMintAccent else SonoraTextSecondary,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onResetEq) {
+                                Text("Plano", color = SonoraTextMuted)
+                            }
                             Switch(
                                 checked = equalizer.isEnabled,
                                 onCheckedChange = onToggleEq,
+                                modifier = Modifier.testTag("eq_enable_switch"),
                             )
                         }
                     }
 
-                    if (!equalizer.isAvailable) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = stringResource(R.string.eq_unavailable),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SonoraTextSecondary,
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (equalizer.presetNames.isNotEmpty()) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(equalizer.presetNames.size) { idx ->
-                                    val name = equalizer.presetNames[idx]
-                                    FilterChip(
-                                        selected = equalizer.currentPresetIndex == idx,
-                                        onClick = { onSelectEqPreset(idx) },
-                                        label = { Text(name) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = SonoraIndigoBadge.copy(alpha = 0.4f),
-                                            selectedLabelColor = SonoraTextPrimary,
-                                        ),
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.height(10.dp))
-                        }
-
-                        equalizer.bands.forEach { band ->
-                            val hzLabel = if (band.centerFreqHz >= 1000) "${band.centerFreqHz / 1000}kHz" else "${band.centerFreqHz}Hz"
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = hzLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SonoraTextSecondary,
-                                    modifier = Modifier.width(48.dp),
-                                )
-                                Slider(
-                                    value = band.levelMb.toFloat(),
-                                    onValueChange = { onSetEqBand(band.index, it.toInt().toShort()) },
-                                    valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
-                                    enabled = equalizer.isEnabled,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = SonoraMintAccent,
-                                        activeTrackColor = SonoraMintAccent,
+                    Spacer(modifier = Modifier.height(10.dp))
+                    if (equalizer.presetNames.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(equalizer.presetNames.size) { idx ->
+                                val name = equalizer.presetNames[idx]
+                                FilterChip(
+                                    selected = equalizer.currentPresetIndex == idx,
+                                    onClick = { onSelectEqPreset(idx) },
+                                    label = { Text(name) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = SonoraSurfacePill,
+                                        labelColor = SonoraTextPrimary,
+                                        selectedContainerColor = SonoraIndigoBadge.copy(alpha = 0.45f),
+                                        selectedLabelColor = SonoraTextPrimary,
                                     ),
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "${band.levelMb / 100}dB",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = SonoraTextMuted,
-                                    modifier = Modifier.width(42.dp),
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+
+                    equalizer.bands.forEach { band ->
+                        val hzLabel = if (band.centerFreqHz >= 1000) "${band.centerFreqHz / 1000}kHz" else "${band.centerFreqHz}Hz"
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = hzLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SonoraTextSecondary,
+                                modifier = Modifier.width(48.dp),
+                            )
+                            Slider(
+                                value = band.levelMb.toFloat(),
+                                onValueChange = { onSetEqBand(band.index, it.toInt().toShort()) },
+                                valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
+                                colors = SliderDefaults.colors(
+                                    thumbColor = SonoraMintAccent,
+                                    activeTrackColor = SonoraMintAccent,
+                                ),
+                                modifier = Modifier.weight(1f),
+                            )
+                            val dbVal = band.levelMb / 100
+                            Text(
+                                text = if (dbVal > 0) "+${dbVal}dB" else "${dbVal}dB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (dbVal != 0) SonoraMintAccent else SonoraTextMuted,
+                                modifier = Modifier.width(44.dp),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Efectos extra",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = SonoraTextSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Bajos",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SonoraTextSecondary,
+                            modifier = Modifier.width(48.dp),
+                        )
+                        Slider(
+                            value = equalizer.bassBoost.toFloat(),
+                            onValueChange = { onSetEqBassBoost(it.toInt()) },
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = SonoraIndigoBadge,
+                                activeTrackColor = SonoraIndigoBadge,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${equalizer.bassBoost}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (equalizer.bassBoost > 0) SonoraIndigoBadge else SonoraTextMuted,
+                            modifier = Modifier.width(44.dp),
+                        )
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "3D",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SonoraTextSecondary,
+                            modifier = Modifier.width(48.dp),
+                        )
+                        Slider(
+                            value = equalizer.virtualizer.toFloat(),
+                            onValueChange = { onSetEqVirtualizer(it.toInt()) },
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = SonoraIndigoBadge,
+                                activeTrackColor = SonoraIndigoBadge,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${equalizer.virtualizer}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (equalizer.virtualizer > 0) SonoraIndigoBadge else SonoraTextMuted,
+                            modifier = Modifier.width(44.dp),
+                        )
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Preamp",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SonoraTextSecondary,
+                            modifier = Modifier.width(48.dp),
+                        )
+                        Slider(
+                            value = equalizer.preampDb,
+                            onValueChange = { onSetEqPreampDb(it) },
+                            valueRange = -6f..6f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = SonoraAmberStar,
+                                activeTrackColor = SonoraAmberStar,
+                            ),
+                            modifier = Modifier.weight(1f),
+                        )
+                        val p = equalizer.preampDb.toInt()
+                        Text(
+                            text = if (p > 0) "+${p}dB" else "${p}dB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SonoraTextMuted,
+                            modifier = Modifier.width(44.dp),
+                        )
                     }
                 }
             }

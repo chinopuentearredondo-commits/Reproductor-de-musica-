@@ -263,10 +263,16 @@ class SonoraRepository(
         return id
     }
 
+    suspend fun renamePlaylist(playlistId: Long, newName: String) {
+        val clean = newName.trim().ifBlank { return }
+        database.playlistDao().updatePlaylistName(playlistId, clean)
+    }
+
     suspend fun addTracksToPlaylist(playlistId: Long, trackIds: List<String>) {
         if (trackIds.isEmpty()) return
+        val baseOffset = (System.currentTimeMillis() / 1000L).toInt().coerceAtLeast(1)
         val refs = trackIds.mapIndexed { idx, tid ->
-            PlaylistTrackEntity(playlistId = playlistId, trackId = tid, orderIndex = idx + 100)
+            PlaylistTrackEntity(playlistId = playlistId, trackId = tid, orderIndex = baseOffset + idx)
         }
         database.playlistDao().insertPlaylistTracks(refs)
     }
@@ -296,6 +302,7 @@ class SonoraRepository(
                 SortOption.RATING -> tracks.sortedWith(compareBy({ it.rating }, { it.title.lowercase() }))
                 SortOption.DURATION -> tracks.sortedBy { it.durationMs }
                 SortOption.FORMAT -> tracks.sortedWith(compareBy({ it.format.lowercase() }, { it.title.lowercase() }))
+                SortOption.PLAY_COUNT -> tracks.sortedWith(compareBy({ it.playCount }, { it.totalListenedMs }, { it.title.lowercase() }))
                 SortOption.LAST_PLAYED -> tracks.sortedBy { it.lastPlayedMs }
             }
             return if (options.reverseOrder) sorted.reversed() else sorted

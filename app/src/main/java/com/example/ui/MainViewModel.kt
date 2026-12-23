@@ -4,10 +4,12 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.data.AppThemeStyle
 import com.example.data.AudioFolder
 import com.example.data.AudioTrack
 import com.example.data.EqualizerState
 import com.example.data.FloatingBubbleConfig
+import com.example.data.ImportedPlaylistData
 import com.example.data.LibraryViewMode
 import com.example.data.ListeningStatsSummary
 import com.example.data.NavTab
@@ -40,6 +42,7 @@ data class LibraryHeaderState(
     val activeFilterArtist: String? = null,
     val activeFilterFormat: String? = null,
     val activeFilterRatedOnly: Boolean = false,
+    val activeFilterMostPlayedOnly: Boolean = false,
     val activePlaylistId: Long? = null,
 )
 
@@ -50,7 +53,9 @@ data class DialogsState(
     val showFolderPicker: Boolean = false,
     val showSleepTimerSheet: Boolean = false,
     val showCreatePlaylistDialog: Boolean = false,
+    val showRenamePlaylist: PlaylistSummary? = null,
     val showAddToPlaylistSheet: List<String>? = null,
+    val showThemePickerSheet: Boolean = false,
 )
 
 class MainViewModel(
@@ -116,20 +121,43 @@ class MainViewModel(
         initialValue = emptyList(),
     )
 
+    val mostPlayedTracks: StateFlow<List<AudioTrack>> = allRawTracks
+        .combine(_libraryHeader) { tracks, _ ->
+            tracks
+                .filter { it.playCount > 0 || it.totalListenedMs > 0L }
+                .sortedWith(
+                    compareByDescending<AudioTrack> { it.playCount }
+                        .thenByDescending { it.totalListenedMs }
+                        .thenBy { it.title.lowercase() },
+                )
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList(),
+        )
+
     val visibleLibraryTracks: StateFlow<List<AudioTrack>> = combine(
         baseLibraryTracks,
+        allRawTracks,
         _libraryHeader,
         playlists,
-    ) { tracks, header, allPlaylists ->
+    ) { tracks, rawTracks, header, allPlaylists ->
         when {
             header.activeFilterFolderPath != null -> tracks.filter { it.folderPath == header.activeFilterFolderPath }
             header.activeFilterAlbum != null -> tracks.filter { it.album == header.activeFilterAlbum }
             header.activeFilterArtist != null -> tracks.filter { it.artist == header.activeFilterArtist }
             header.activeFilterFormat != null -> tracks.filter { it.format.equals(header.activeFilterFormat, ignoreCase = true) }
-            header.activeFilterRatedOnly -> tracks.filter { it.rating > 0 }.sortedByDescending { it.rating }
+            header.activeFilterRatedOnly -> rawTracks.filter { it.rating > 0 }.sortedByDescending { it.rating }
+            header.activeFilterMostPlayedOnly -> rawTracks
+                .filter { it.playCount > 0 || it.totalListenedMs > 0L }
+                .sortedWith(
+                    compareByDescending<AudioTrack> { it.playCount }
+                        .thenByDescending { it.totalListenedMs }
+                        .thenBy { it.title.lowercase() },
+                )
             header.activePlaylistId != null -> {
                 val pl = allPlaylists.firstOrNull { it.id == header.activePlaylistId }
-                val byId = tracks.associateBy { it.id }
+                val byId = rawTracks.associateBy { it.id }
                 pl?.trackIds?.mapNotNull { byId[it] } ?: emptyList()
             }
             else -> tracks
@@ -295,6 +323,17 @@ class MainViewModel(
         }
     }
 
+    fun setAppThemeStyle(style: AppThemeStyle) {
+        viewModelScope.launch {
+            preferences.setAppThemeStyle(style)
+            _messages.tryEmit("Estilo: ${style.displayName}")
+        }
+    }
+
+    fun showMessage(msg: String) {
+        _messages.tryEmit(msg)
+    }
+
     fun navigateLibraryCategories() {
         clearSelection()
         _libraryHeader.value = LibraryHeaderState(
@@ -365,11 +404,23 @@ class MainViewModel(
         )
     }
 
+    fun openMostPlayedSongs() {
+        clearSelection()
+        _selectedTab.value = NavTab.LIBRARY
+        _libraryHeader.value = LibraryHeaderState(
+            title = "Más escuchadas",
+            subtitle = "Ranking por reproducciones y tiempo",
+            viewMode = LibraryViewMode.SONGS,
+            activeFilterMostPlayedOnly = true,
+        )
+    }
+
     fun openPlaylist(playlist: PlaylistSummary) {
         clearSelection()
         _selectedTab.value = NavTab.LIBRARY
         _libraryHeader.value = LibraryHeaderState(
             title = playlist.name,
+            subtitle = "${playlist.trackCount} canciones",
             viewMode = LibraryViewMode.SONGS,
             activePlaylistId = playlist.id,
         )
@@ -438,10 +489,23 @@ class MainViewModel(
     }
 
     fun createPlaylist(name: String, trackIds: List<String> = emptyList()) {
+        val clean = name.trim().ifBlank { "Mi lista" }
         viewModelScope.launch {
-            repository.createPlaylist(name, trackIds)
-            _messages.tryEmit("Lista \"$name\" creada")
+            repository.createPlaylist(clean, trackIds)
+            _messages.tryEmit("Lista \"$clean\" creada")
             updateDialogs { it.copy(showCreatePlaylistDialog = false) }
+        }
+    }
+
+    fun renamePlaylist(playlistId: Long, newName: String) {
+        val clean = newName.trim().ifBlank { return }
+        viewModelScope.launch {
+            repository.renamePlaylist(playlistId, clean)
+            if (_libraryHeader.value.activePlaylistId == playlistId) {
+                _libraryHeader.update { it.copy(title = clean) }
+            }
+            _messages.tryEmit("Lista renombrada a \"$clean\"")
+            updateDialogs { it.copy(showRenamePlaylist = null) }
         }
     }
 
@@ -454,9 +518,36 @@ class MainViewModel(
         }
     }
 
+    fun removeTrackFromPlaylist(playlistId: Long, trackId: String) {
+        viewModelScope.launch {
+            repository.removeTrackFromPlaylist(playlistId, trackId)
+            _messages.tryEmit("Canción quitada de la lista")
+        }
+    }
+
+    fun importPlaylists(imported: List<ImportedPlaylistData>) {
+        if (imported.isEmpty()) {
+            _messages.tryEmit("No se encontraron listas válidas en el archivo")
+            return
+        }
+        viewModelScope.launch {
+            var totalMatched = 0
+            imported.forEach { pl ->
+                repository.createPlaylist(pl.name, pl.matchedTrackIds)
+                totalMatched += pl.matchedTrackIds.size
+            }
+            _messages.tryEmit(
+                "Se importaron ${imported.size} lista(s) ($totalMatched canciones encontradas)",
+            )
+        }
+    }
+
     fun deletePlaylist(playlistId: Long) {
         viewModelScope.launch {
             repository.deletePlaylist(playlistId)
+            if (_libraryHeader.value.activePlaylistId == playlistId) {
+                openAllSongs()
+            }
             _messages.tryEmit("Lista eliminada")
         }
     }
@@ -469,7 +560,8 @@ class MainViewModel(
         val d = _dialogs.value
         if (d.showContextMenu || d.showListOptionsSheet || d.showDisplaySettings ||
             d.showFolderPicker || d.showSleepTimerSheet || d.showCreatePlaylistDialog ||
-            d.showAddToPlaylistSheet != null
+            d.showRenamePlaylist != null || d.showAddToPlaylistSheet != null ||
+            d.showThemePickerSheet
         ) {
             _dialogs.value = DialogsState()
             return true
@@ -486,8 +578,8 @@ class MainViewModel(
         if (_selectedTab.value == NavTab.LIBRARY) {
             if (header.activeFilterFolderPath != null || header.activeFilterAlbum != null ||
                 header.activeFilterArtist != null || header.activeFilterFormat != null ||
-                header.activeFilterRatedOnly || header.activePlaylistId != null ||
-                header.viewMode != LibraryViewMode.SONGS
+                header.activeFilterRatedOnly || header.activeFilterMostPlayedOnly ||
+                header.activePlaylistId != null || header.viewMode != LibraryViewMode.SONGS
             ) {
                 if (header.viewMode == LibraryViewMode.CATEGORIES) {
                     openAllSongs()

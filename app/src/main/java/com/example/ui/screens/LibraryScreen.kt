@@ -30,10 +30,12 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
@@ -99,6 +101,8 @@ fun LibraryScreen(
     onOpenArtist: (String) -> Unit,
     onOpenFormat: (String) -> Unit,
     onOpenRated: () -> Unit,
+    onOpenMostPlayed: () -> Unit,
+    onRemoveFromActivePlaylist: (Long, String) -> Unit,
     onTrackClick: (AudioTrack) -> Unit,
     onShufflePlay: () -> Unit,
     onPlayAll: () -> Unit,
@@ -109,6 +113,7 @@ fun LibraryScreen(
     onAddSelectedToPlaylist: () -> Unit,
     onOpenContextMenu: () -> Unit,
     onOpenAiAssistant: () -> Unit,
+    onOpenThemes: () -> Unit,
     onRequestPermission: () -> Unit,
     onOpenFolderPicker: () -> Unit,
     onCreateDemoTracks: () -> Unit,
@@ -133,6 +138,7 @@ fun LibraryScreen(
                                 header.activeFilterArtist != null ||
                                 header.activeFilterFormat != null ||
                                 header.activeFilterRatedOnly ||
+                                header.activeFilterMostPlayedOnly ||
                                 header.activePlaylistId != null
                             ) {
                                 onOpenAllSongs()
@@ -203,7 +209,8 @@ fun LibraryScreen(
                 LibraryViewMode.ARTISTS -> Icons.Outlined.Person
                 LibraryViewMode.FORMATS -> Icons.Outlined.AudioFile
                 LibraryViewMode.RATED -> Icons.Outlined.Star
-                else -> Icons.Rounded.MusicNote
+                LibraryViewMode.MOST_PLAYED -> Icons.Outlined.TrendingUp
+                else -> if (header.activeFilterMostPlayedOnly) Icons.Outlined.TrendingUp else Icons.Rounded.MusicNote
             }
             SonoraCategoryBadge(size = 46.dp, icon = badgeIcon)
             Spacer(modifier = Modifier.width(14.dp))
@@ -289,6 +296,12 @@ fun LibraryScreen(
                         tag = "header_ai_button",
                         onClick = onOpenAiAssistant,
                     )
+                    HeaderIconPill(
+                        icon = Icons.Outlined.Palette,
+                        contentDescription = "Estilos",
+                        tag = "header_themes_button",
+                        onClick = onOpenThemes,
+                    )
                     Spacer(modifier = Modifier.weight(1f))
                     Surface(
                         modifier = Modifier
@@ -325,7 +338,9 @@ fun LibraryScreen(
                         .weight(1f),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 150.dp),
                 ) {
-                    items(tracks, key = { it.id }) { track ->
+                    items(tracks.size, key = { idx -> tracks[idx].id }) { index ->
+                        val track = tracks[index]
+                        val activePlId = header.activePlaylistId
                         SongListRow(
                             track = track,
                             isCurrent = playback.currentTrack?.id == track.id,
@@ -333,6 +348,11 @@ fun LibraryScreen(
                             displayOptions = displayOptions,
                             isSelectionMode = isSelectionMode,
                             isSelected = track.id in selectedTrackIds,
+                            rankNumber = if (header.activeFilterMostPlayedOnly) index + 1 else null,
+                            showPlayCount = header.activeFilterMostPlayedOnly,
+                            onRemoveClick = if (activePlId != null) {
+                                { onRemoveFromActivePlaylist(activePlId, track.id) }
+                            } else null,
                             onClick = { onTrackClick(track) },
                         )
                     }
@@ -356,6 +376,16 @@ fun LibraryScreen(
                                 icon = Icons.Rounded.MusicNote,
                                 accent = SonoraIndigoBadge,
                                 onClick = onOpenAllSongs,
+                            )
+                        }
+                        item {
+                            val playedCount = allRawTracks.count { it.playCount > 0 || it.totalListenedMs > 0L }
+                            CategoryCard(
+                                title = "Más escuchadas",
+                                subtitle = if (playedCount > 0) "$playedCount canciones en tu ranking" else "Empieza a reproducir para ver tu top",
+                                icon = Icons.Outlined.TrendingUp,
+                                accent = SonoraMintAccent,
+                                onClick = onOpenMostPlayed,
                             )
                         }
                         item {

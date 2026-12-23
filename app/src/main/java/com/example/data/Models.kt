@@ -13,6 +13,7 @@ enum class SortOption(@StringRes val labelRes: Int, @StringRes val subtitleRes: 
     RATING(R.string.sort_rating),
     DURATION(R.string.sort_duration),
     FORMAT(R.string.sort_format),
+    PLAY_COUNT(R.string.sort_play_count),
     LAST_PLAYED(R.string.sort_last_played, R.string.sort_last_played_sub),
 }
 
@@ -32,12 +33,27 @@ enum class LibraryViewMode {
     ARTISTS,
     FORMATS,
     RATED,
+    MOST_PLAYED,
 }
 
 enum class ThumbnailStyle {
     PILL,
     SQUARE,
     CIRCLE,
+}
+
+enum class AppThemeStyle(
+    val displayName: String,
+    val subtitle: String,
+    val isDark: Boolean = true,
+) {
+    EMERALD_FOREST("Bosque Esmeralda", "Verde oscuro & menta"),
+    MIDNIGHT_INDIGO("Medianoche Índigo", "Azul profundo & violeta"),
+    AMBER_VINYL("Ámbar Vinilo", "Obsidiana cálida & dorado"),
+    CYBER_NEON("Neón Ciber", "Carbono & cian eléctrico"),
+    CRIMSON_STUDIO("Carmesí Estudio", "Grafito & rojo coral"),
+    OLED_MINIMAL("OLED Puro", "Negro absoluto & plata"),
+    PAPER_MINT("Marfil Claro", "Estilo luminoso minimalista", isDark = false),
 }
 
 enum class BubbleRingColor(val hex: String, val label: String) {
@@ -61,6 +77,15 @@ data class FloatingBubbleConfig(
     val vinylHole: Boolean = false,
     val ringColor: BubbleRingColor = BubbleRingColor.MINT,
     val usePipFallback: Boolean = false,
+)
+
+data class EqualizerConfig(
+    val enabled: Boolean = false,
+    val bandsMb: List<Int> = listOf(0, 0, 0, 0, 0),
+    val presetIndex: Int = 0,
+    val bassBoost: Int = 0,
+    val preampDb: Float = 0f,
+    val virtualizer: Int = 0,
 )
 
 data class AudioTrack(
@@ -110,6 +135,8 @@ data class UserPreferences(
     val autoFloatingBubbleOnExit: Boolean = true,
     val sleepFadeOut: Boolean = true,
     val bubbleConfig: FloatingBubbleConfig = FloatingBubbleConfig(),
+    val appThemeStyle: AppThemeStyle = AppThemeStyle.EMERALD_FOREST,
+    val eqConfig: EqualizerConfig = EqualizerConfig(),
 )
 
 data class SleepTimerState(
@@ -151,11 +178,14 @@ data class EqualizerBandUi(
 )
 
 data class EqualizerState(
-    val isAvailable: Boolean = false,
+    val isAvailable: Boolean = true,
     val isEnabled: Boolean = false,
     val bands: List<EqualizerBandUi> = emptyList(),
     val presetNames: List<String> = emptyList(),
-    val currentPresetIndex: Int = -1,
+    val currentPresetIndex: Int = 0,
+    val bassBoost: Int = 0,
+    val preampDb: Float = 0f,
+    val virtualizer: Int = 0,
 )
 
 data class PlaybackUiState(

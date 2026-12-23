@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
@@ -287,6 +288,9 @@ fun SongListRow(
     displayOptions: ListDisplayOptions,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
+    rankNumber: Int? = null,
+    showPlayCount: Boolean = false,
+    onRemoveClick: (() -> Unit)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -298,7 +302,7 @@ fun SongListRow(
         Color.Transparent
     }
     val border = if (isCurrent) {
-        BorderStroke(1.dp, Color(0xFF344038))
+        BorderStroke(1.dp, SonoraSurfacePillBorder)
     } else if (isSelected) {
         BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.5f))
     } else null
@@ -329,6 +333,19 @@ fun SongListRow(
                         .padding(end = 10.dp)
                         .size(22.dp),
                 )
+            } else if (rankNumber != null) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 10.dp)
+                        .width(26.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "$rankNumber",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = if (rankNumber <= 3) SonoraMintAccent else SonoraTextMuted,
+                    )
+                }
             }
 
             AlbumArtThumbnail(
@@ -390,6 +407,22 @@ fun SongListRow(
                         maxLines = 1,
                     )
 
+                    if (showPlayCount && track.playCount > 0) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SonoraMintAccent.copy(alpha = 0.16f),
+                        ) {
+                            Text(
+                                text = "${track.playCount}× • ${formatListeningHuman(track.totalListenedMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SonoraMintAccent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
                     if (track.rating > 0) {
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
@@ -406,6 +439,16 @@ fun SongListRow(
                     }
                 }
             }
+
+            if (onRemoveClick != null && !isSelectionMode) {
+                IconButton(onClick = onRemoveClick) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Quitar de la lista",
+                        tint = SonoraTextMuted,
+                    )
+                }
+            }
         }
     }
 }
@@ -420,6 +463,7 @@ fun SonoraContextMenuDialog(
     onListOptions: () -> Unit,
     onSleepTimer: () -> Unit,
     onListeningStats: () -> Unit,
+    onOpenThemes: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -509,6 +553,15 @@ fun SonoraContextMenuDialog(
                     onClick = {
                         onDismiss()
                         onListeningStats()
+                    },
+                )
+                ContextMenuRow(
+                    icon = Icons.Outlined.Palette,
+                    label = "Estilos y temas",
+                    tag = "menu_themes",
+                    onClick = {
+                        onDismiss()
+                        onOpenThemes()
                     },
                 )
             }

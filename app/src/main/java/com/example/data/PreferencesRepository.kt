@@ -37,6 +37,17 @@ class PreferencesRepository(private val context: Context) {
         val BUBBLE_VINYL_HOLE = booleanPreferencesKey("bubble_vinyl_hole")
         val BUBBLE_RING_COLOR = stringPreferencesKey("bubble_ring_color")
         val BUBBLE_USE_PIP_FALLBACK = booleanPreferencesKey("bubble_use_pip_fallback")
+
+        // Theme style
+        val APP_THEME_STYLE = stringPreferencesKey("app_theme_style")
+
+        // Real-time DSP Equalizer keys
+        val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
+        val EQ_BANDS_MB = stringPreferencesKey("eq_bands_mb")
+        val EQ_PRESET_INDEX = intPreferencesKey("eq_preset_index")
+        val EQ_BASS_BOOST = intPreferencesKey("eq_bass_boost")
+        val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
+        val EQ_VIRTUALIZER = intPreferencesKey("eq_virtualizer")
     }
 
     val userPreferences: Flow<UserPreferences> = context.sonoraDataStore.data.map { prefs ->
@@ -51,6 +62,16 @@ class PreferencesRepository(private val context: Context) {
         val ringColor = prefs[Keys.BUBBLE_RING_COLOR]?.let { name ->
             BubbleRingColor.entries.firstOrNull { it.name == name }
         } ?: BubbleRingColor.MINT
+
+        val themeStyle = prefs[Keys.APP_THEME_STYLE]?.let { name ->
+            AppThemeStyle.entries.firstOrNull { it.name == name }
+        } ?: AppThemeStyle.EMERALD_FOREST
+
+        val bandsMb = prefs[Keys.EQ_BANDS_MB]
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.takeIf { it.size == 5 }
+            ?: listOf(0, 0, 0, 0, 0)
 
         UserPreferences(
             displayOptions = ListDisplayOptions(
@@ -74,6 +95,15 @@ class PreferencesRepository(private val context: Context) {
                 vinylHole = prefs[Keys.BUBBLE_VINYL_HOLE] ?: false,
                 ringColor = ringColor,
                 usePipFallback = prefs[Keys.BUBBLE_USE_PIP_FALLBACK] ?: false,
+            ),
+            appThemeStyle = themeStyle,
+            eqConfig = EqualizerConfig(
+                enabled = prefs[Keys.EQ_ENABLED] ?: false,
+                bandsMb = bandsMb,
+                presetIndex = prefs[Keys.EQ_PRESET_INDEX] ?: 0,
+                bassBoost = (prefs[Keys.EQ_BASS_BOOST] ?: 0).coerceIn(0, 100),
+                preampDb = (prefs[Keys.EQ_PREAMP_DB] ?: 0f).coerceIn(-6f, 6f),
+                virtualizer = (prefs[Keys.EQ_VIRTUALIZER] ?: 0).coerceIn(0, 100),
             ),
         )
     }
@@ -130,6 +160,21 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BUBBLE_VINYL_HOLE] = config.vinylHole
             prefs[Keys.BUBBLE_RING_COLOR] = config.ringColor.name
             prefs[Keys.BUBBLE_USE_PIP_FALLBACK] = config.usePipFallback
+        }
+    }
+
+    suspend fun setAppThemeStyle(style: AppThemeStyle) {
+        context.sonoraDataStore.edit { it[Keys.APP_THEME_STYLE] = style.name }
+    }
+
+    suspend fun saveEqConfig(config: EqualizerConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.EQ_ENABLED] = config.enabled
+            prefs[Keys.EQ_BANDS_MB] = config.bandsMb.joinToString(",")
+            prefs[Keys.EQ_PRESET_INDEX] = config.presetIndex
+            prefs[Keys.EQ_BASS_BOOST] = config.bassBoost.coerceIn(0, 100)
+            prefs[Keys.EQ_PREAMP_DB] = config.preampDb.coerceIn(-6f, 6f)
+            prefs[Keys.EQ_VIRTUALIZER] = config.virtualizer.coerceIn(0, 100)
         }
     }
 }

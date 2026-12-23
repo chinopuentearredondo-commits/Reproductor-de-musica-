@@ -70,6 +70,7 @@ import com.example.ui.components.AlbumArtThumbnail
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
 import com.example.ui.theme.SonoraAmberStar
+import com.example.ui.theme.SonoraBgForestMid
 import com.example.ui.theme.SonoraBgForestTop
 import com.example.ui.theme.SonoraBgObsidian
 import com.example.ui.theme.SonoraIndigoBadge
@@ -107,7 +108,7 @@ fun NowPlayingScreen(
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    colors = listOf(SonoraBgForestTop, Color(0xFF141D26), SonoraBgObsidian),
+                    colors = listOf(SonoraBgForestTop, SonoraBgForestMid, SonoraBgObsidian),
                 ),
             )
             .windowInsetsPadding(WindowInsets.statusBars)

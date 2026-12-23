@@ -45,6 +45,8 @@ import com.example.data.ThumbnailStyle
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCardActive
+import com.example.ui.theme.SonoraSurfacePill
+import com.example.ui.theme.SonoraSurfacePillBorder
 import com.example.ui.theme.SonoraTextPrimary
 import com.example.ui.theme.SonoraTextSecondary
 
@@ -83,7 +85,7 @@ fun MiniPlayerBar(
             .clickable(onClick = onExpand)
             .testTag("mini_player_bar"),
         color = SonoraSurfaceCardActive.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, Color(0xFF2D3831)),
+        border = BorderStroke(1.dp, SonoraSurfacePillBorder),
         shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 12.dp, bottomEnd = 12.dp),
         tonalElevation = 8.dp,
     ) {
@@ -163,7 +165,7 @@ fun MiniPlayerBar(
                     .fillMaxWidth()
                     .height(2.5.dp),
                 color = SonoraMintAccent,
-                trackColor = Color(0xFF2B352F),
+                trackColor = SonoraSurfacePill,
             )
         }
     }

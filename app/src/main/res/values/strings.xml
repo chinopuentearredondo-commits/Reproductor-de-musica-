@@ -28,6 +28,7 @@
     <string name="sort_rating">Por puntuación</string>
     <string name="sort_duration">Por duración</string>
     <string name="sort_format">Por tipo de archivo</string>
+    <string name="sort_play_count">Por más escuchadas</string>
     <string name="sort_last_played">Por última reproducción</string>
     <string name="sort_last_played_sub">El tiempo de reproducción no se actualiza mientras se reproduce en este orden</string>
     <string name="sort_reverse">Orden inverso</string>

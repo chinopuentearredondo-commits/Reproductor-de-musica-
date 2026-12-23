@@ -2,7 +2,6 @@ package com.example.playback
 
 import android.content.ComponentName
 import android.content.Context
-import android.media.audiofx.Equalizer
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
@@ -11,7 +10,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.AudioTrack
-import com.example.data.EqualizerBandUi
+import com.example.data.EqualizerConfig
 import com.example.data.EqualizerState
 import com.example.data.PlaybackUiState
 import com.example.data.PreferencesRepository
@@ -43,7 +42,6 @@ class PlaybackController(
     private var mediaController: MediaController? = null
     private var tickerJob: Job? = null
     private var sleepTimerJob: Job? = null
-    private var equalizer: Equalizer? = null
 
     private val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
@@ -51,19 +49,23 @@ class PlaybackController(
     private val _sessionListenedMs = MutableStateFlow(0L)
     val sessionListenedMs: StateFlow<Long> = _sessionListenedMs.asStateFlow()
 
-    private val _equalizerState = MutableStateFlow(EqualizerState())
-    val equalizerState: StateFlow<EqualizerState> = _equalizerState.asStateFlow()
+    val equalizerState: StateFlow<EqualizerState> = SonoraEqEngine.state
 
     private var lastAccumulatedTickMs = 0L
     private var pendingPersistMs = 0L
     private var lastRecordedTrackId: String? = null
     private var currentQueue: List<AudioTrack> = emptyList()
     private var currentSortOption: SortOption = SortOption.DATE_MODIFIED
+    private var eqLoadedOnce = false
 
     init {
         scope.launch {
             preferences.userPreferences.collect { prefs ->
                 currentSortOption = prefs.displayOptions.sortOption
+                if (!eqLoadedOnce) {
+                    eqLoadedOnce = true
+                    SonoraEqEngine.applyConfig(prefs.eqConfig)
+                }
                 _playbackState.update { state ->
                     state.copy(sleepTimer = state.sleepTimer.copy(fadeOutEnabled = prefs.sleepFadeOut))
                 }
@@ -95,7 +97,6 @@ class PlaybackController(
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
                 lastAccumulatedTickMs = System.currentTimeMillis()
-                attachEqualizerIfPossible()
             } else {
                 flushListeningTime()
             }
@@ -455,77 +456,62 @@ class PlaybackController(
         pendingPersistMs = 0L
     }
 
-    private fun attachEqualizerIfPossible() {
-        // Equalizer audio effect attaches gracefully to session 0 (global output mix) when supported
-        if (equalizer != null) return
-        runCatching {
-            val eq = Equalizer(0, 0)
-            eq.enabled = false
-            equalizer = eq
-            publishEqualizerState()
-        }.onFailure {
-            _equalizerState.value = EqualizerState(isAvailable = false)
-        }
-    }
-
     fun setEqualizerEnabled(enabled: Boolean) {
-        val eq = equalizer ?: return
-        runCatching {
-            eq.enabled = enabled
-            publishEqualizerState()
-        }
+        updateEqConfig { it.copy(enabled = enabled) }
     }
 
     fun setEqualizerBandLevel(bandIndex: Short, levelMb: Short) {
-        val eq = equalizer ?: return
-        runCatching {
-            eq.setBandLevel(bandIndex, levelMb)
-            publishEqualizerState()
+        updateEqConfig { cfg ->
+            val list = cfg.bandsMb.toMutableList()
+            while (list.size < SonoraEqEngine.centerFrequenciesHz.size) list.add(0)
+            val idx = bandIndex.toInt()
+            if (idx in list.indices) {
+                list[idx] = levelMb.toInt().coerceIn(SonoraEqEngine.MIN_MB.toInt(), SonoraEqEngine.MAX_MB.toInt())
+            }
+            cfg.copy(bandsMb = list, presetIndex = -1, enabled = true)
         }
+    }
+
+    fun setEqualizerBassBoost(percent: Int) {
+        updateEqConfig { it.copy(bassBoost = percent.coerceIn(0, 100), enabled = true) }
+    }
+
+    fun setEqualizerPreampDb(db: Float) {
+        updateEqConfig { it.copy(preampDb = db.coerceIn(-6f, 6f)) }
+    }
+
+    fun setEqualizerVirtualizer(percent: Int) {
+        updateEqConfig { it.copy(virtualizer = percent.coerceIn(0, 100), enabled = true) }
     }
 
     fun applyEqualizerPreset(presetIndex: Int) {
-        val eq = equalizer ?: return
-        runCatching {
-            if (presetIndex in 0 until eq.numberOfPresets) {
-                eq.usePreset(presetIndex.toShort())
-                eq.enabled = true
-                publishEqualizerState()
-            }
+        val preset = SonoraEqEngine.presets.getOrNull(presetIndex) ?: return
+        updateEqConfig {
+            it.copy(
+                enabled = true,
+                bandsMb = preset.gainsMb,
+                presetIndex = presetIndex,
+                bassBoost = preset.bassBoost,
+                preampDb = preset.preampDb,
+            )
         }
     }
 
-    private fun publishEqualizerState() {
-        val eq = equalizer ?: return
-        runCatching {
-            val range = eq.bandLevelRange
-            val bands = (0 until eq.numberOfBands).map { idx ->
-                val s = idx.toShort()
-                EqualizerBandUi(
-                    index = s,
-                    centerFreqHz = eq.getCenterFreq(s) / 1000,
-                    levelMb = eq.getBandLevel(s),
-                    minMb = range[0],
-                    maxMb = range[1],
-                )
-            }
-            val presets = (0 until eq.numberOfPresets).map { eq.getPresetName(it.toShort()) }
-            _equalizerState.value = EqualizerState(
-                isAvailable = true,
-                isEnabled = eq.enabled,
-                bands = bands,
-                presetNames = presets,
-                currentPresetIndex = eq.currentPreset.toInt(),
-            )
-        }
+    fun resetEqualizer() {
+        applyEqualizerPreset(0)
+        updateEqConfig { it.copy(virtualizer = 0) }
+    }
+
+    private fun updateEqConfig(transform: (EqualizerConfig) -> EqualizerConfig) {
+        val next = transform(SonoraEqEngine.getConfig())
+        SonoraEqEngine.applyConfig(next)
+        scope.launch { preferences.saveEqConfig(next) }
     }
 
     fun release() {
         flushListeningTime()
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
-        runCatching { equalizer?.release() }
-        equalizer = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         mediaController = null

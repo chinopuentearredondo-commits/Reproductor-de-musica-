@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,15 +19,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.QueueMusic
-import androidx.compose.material.icons.rounded.PlaylistPlay
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,7 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -47,10 +53,12 @@ import com.example.ui.components.AlbumArtThumbnail
 import com.example.ui.components.AnimatedMiniEqualizer
 import com.example.ui.components.SonoraCategoryBadge
 import com.example.ui.components.formatDurationMs
+import com.example.ui.theme.SonoraDivider
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCard
 import com.example.ui.theme.SonoraSurfaceCardActive
+import com.example.ui.theme.SonoraSurfacePillBorder
 import com.example.ui.theme.SonoraTextMuted
 import com.example.ui.theme.SonoraTextPrimary
 import com.example.ui.theme.SonoraTextSecondary
@@ -59,12 +67,19 @@ import com.example.ui.theme.SonoraTextSecondary
 fun QueuePlaylistsScreen(
     playback: PlaybackUiState,
     playlists: List<PlaylistSummary>,
+    mostPlayedCount: Int,
     displayOptions: ListDisplayOptions,
     onPlayQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
     onClearQueue: () -> Unit,
+    onOpenMostPlayed: () -> Unit,
     onCreatePlaylist: () -> Unit,
+    onImportPlaylists: () -> Unit,
+    onExportAllPlaylists: () -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
+    onRenamePlaylist: (PlaylistSummary) -> Unit,
+    onExportPlaylistJson: (PlaylistSummary) -> Unit,
+    onExportPlaylistM3u: (PlaylistSummary) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -80,7 +95,7 @@ fun QueuePlaylistsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    SonoraCategoryBadge(size = 44.dp, icon = Icons.Outlined.QueueMusic)
+                    SonoraCategoryBadge(size = 44.dp, icon = Icons.AutoMirrored.Rounded.QueueMusic)
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = stringResource(R.string.nav_queue),
@@ -96,17 +111,56 @@ fun QueuePlaylistsScreen(
             }
         }
 
-        // Custom playlists section
+        // Shortcut card: Most Played Songs
         item {
-            Row(
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = SonoraSurfaceCard,
+                border = BorderStroke(1.dp, SonoraMintAccent.copy(alpha = 0.4f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(onClick = onOpenMostPlayed)
+                    .testTag("queue_most_played_card"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.TrendingUp,
+                        contentDescription = null,
+                        tint = SonoraMintAccent,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Canciones más escuchadas",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SonoraTextPrimary,
+                        )
+                        Text(
+                            text = if (mostPlayedCount > 0) "$mostPlayedCount canciones en tu ranking"
+                            else "Reproduce música para armar tu ranking",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SonoraTextSecondary,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Custom playlists header + Create / Import / Export actions
+        item {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = stringResource(R.string.playlists_title),
+                    text = "${stringResource(R.string.playlists_title)} (${playlists.size})",
                     style = MaterialTheme.typography.titleMedium,
                     color = SonoraTextSecondary,
                 )
@@ -114,10 +168,46 @@ fun QueuePlaylistsScreen(
                     onClick = onCreatePlaylist,
                     colors = ButtonDefaults.buttonColors(containerColor = SonoraIndigoBadge),
                     shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("create_playlist_button"),
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Nueva")
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onImportPlaylists,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("import_playlist_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+                ) {
+                    Icon(Icons.Outlined.FileUpload, contentDescription = null, tint = SonoraMintAccent, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Importar", color = SonoraTextPrimary, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = onExportAllPlaylists,
+                    enabled = playlists.isNotEmpty(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_all_playlists_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+                ) {
+                    Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = SonoraIndigoBadge, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Exportar todo", color = SonoraTextPrimary, maxLines = 1)
                 }
             }
         }
@@ -127,43 +217,73 @@ fun QueuePlaylistsScreen(
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SonoraSurfaceCard,
-                    border = BorderStroke(1.dp, Color(0xFF28322B)),
+                    border = BorderStroke(1.dp, SonoraDivider),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .clickable { onOpenPlaylist(pl) },
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlaylistPlay,
-                            contentDescription = null,
-                            tint = SonoraMintAccent,
-                            modifier = Modifier.size(28.dp),
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = pl.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = SonoraTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${pl.trackCount} canciones",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SonoraTextSecondary,
-                            )
-                        }
-                        IconButton(onClick = { onDeletePlaylist(pl.id) }) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Eliminar lista",
-                                tint = SonoraTextMuted,
+                                imageVector = Icons.AutoMirrored.Rounded.PlaylistPlay,
+                                contentDescription = null,
+                                tint = SonoraMintAccent,
+                                modifier = Modifier.size(28.dp),
                             )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = pl.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = SonoraTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${pl.trackCount} canciones",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SonoraTextSecondary,
+                                )
+                            }
+                            IconButton(onClick = { onRenamePlaylist(pl) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Renombrar lista",
+                                    tint = SonoraTextSecondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            IconButton(onClick = { onDeletePlaylist(pl.id) }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Eliminar lista",
+                                    tint = SonoraTextMuted,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(
+                                onClick = { onExportPlaylistJson(pl) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = SonoraMintAccent, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Exportar JSON", color = SonoraMintAccent, style = MaterialTheme.typography.labelMedium)
+                            }
+                            TextButton(
+                                onClick = { onExportPlaylistM3u(pl) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = SonoraIndigoBadge, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Exportar M3U8", color = SonoraIndigoBadge, style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
