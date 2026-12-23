@@ -4,6 +4,7 @@ import android.animation.ValueAnimator
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapShader
@@ -17,12 +18,15 @@ import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.ImageButton
@@ -66,6 +70,11 @@ class FloatingBubbleService : Service() {
     private var snapAnimator: ValueAnimator? = null
     private var currentAngle = 0f
 
+    // Normalized position within safe visible bounds (0f..1f) so portrait <-> landscape never loses the bubble
+    private var fractionX = 1.0f
+    private var fractionY = 0.45f
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val app: SonoraApp
@@ -100,8 +109,90 @@ class FloatingBubbleService : Service() {
         resources.displayMetrics,
     ).toInt()
 
-    private fun screenWidth(): Int = resources.displayMetrics.widthPixels
-    private fun screenHeight(): Int = resources.displayMetrics.heightPixels
+    private data class SafeBounds(
+        val minX: Int,
+        val maxX: Int,
+        val minY: Int,
+        val maxY: Int,
+        val usableWidth: Int,
+    )
+
+    private fun computeSafeBounds(sizePx: Int): SafeBounds {
+        val wm = windowManager
+        val pad = dp(8f)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+            val metrics = wm.currentWindowMetrics
+            val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+            )
+            val bounds = metrics.bounds
+            val usableW = (bounds.width() - insets.left - insets.right).coerceAtLeast(sizePx)
+            val usableH = (bounds.height() - insets.top - insets.bottom).coerceAtLeast(sizePx)
+            val maxX = (usableW - sizePx - pad).coerceAtLeast(pad)
+            val maxY = (usableH - sizePx - pad).coerceAtLeast(pad)
+            return SafeBounds(
+                minX = pad.coerceAtMost(maxX),
+                maxX = maxX,
+                minY = pad.coerceAtMost(maxY),
+                maxY = maxY,
+                usableWidth = usableW,
+            )
+        }
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        val topSafe = dp(24f)
+        val maxX = (w - sizePx - pad).coerceAtLeast(pad)
+        val maxY = (h - sizePx - dp(24f)).coerceAtLeast(topSafe)
+        return SafeBounds(
+            minX = pad.coerceAtMost(maxX),
+            maxX = maxX,
+            minY = topSafe.coerceAtMost(maxY),
+            maxY = maxY,
+            usableWidth = w,
+        )
+    }
+
+    private fun saveFractionsFromLayout(x: Int, y: Int, sizePx: Int) {
+        val safe = computeSafeBounds(sizePx)
+        val spanX = (safe.maxX - safe.minX).coerceAtLeast(1)
+        val spanY = (safe.maxY - safe.minY).coerceAtLeast(1)
+        fractionX = ((x - safe.minX).toFloat() / spanX.toFloat()).coerceIn(0f, 1f)
+        fractionY = ((y - safe.minY).toFloat() / spanY.toFloat()).coerceIn(0f, 1f)
+    }
+
+    private fun repositionForCurrentBounds() {
+        val lp = layoutParams ?: return
+        val container = rootContainer ?: return
+        val bubble = bubbleView ?: return
+        val pill = controlsPill ?: return
+        val sizePx = dp(currentConfig.sizeDp.toFloat())
+        val safe = computeSafeBounds(sizePx)
+
+        // Close expanded pill on rotation so it doesn't clip off-edge in the new aspect ratio
+        if (isExpanded) {
+            isExpanded = false
+            container.removeAllViews()
+            pill.visibility = View.GONE
+            container.addView(bubble)
+            container.addView(pill)
+        }
+
+        val targetX = (safe.minX + ((safe.maxX - safe.minX) * fractionX)).toInt().coerceIn(safe.minX, safe.maxX)
+        val targetY = (safe.minY + ((safe.maxY - safe.minY) * fractionY)).toInt().coerceIn(safe.minY, safe.maxY)
+        lp.x = targetX
+        lp.y = targetY
+        runCatching { windowManager?.updateViewLayout(container, lp) }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        snapAnimator?.cancel()
+        repositionForCurrentBounds()
+        // Re-apply shortly after rotation completes because some devices update WindowMetrics asynchronously
+        mainHandler.postDelayed({ repositionForCurrentBounds() }, 160L)
+        mainHandler.postDelayed({ repositionForCurrentBounds() }, 420L)
+    }
 
     private fun buildAndAttachOverlay() {
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -112,16 +203,17 @@ class FloatingBubbleService : Service() {
         }
 
         val initialSize = dp(currentConfig.sizeDp.toFloat())
+        val safe = computeSafeBounds(initialSize)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = screenWidth() - initialSize - dp(16f)
-            y = (screenHeight() * 0.45f).toInt()
+            x = (safe.minX + ((safe.maxX - safe.minX) * fractionX)).toInt().coerceIn(safe.minX, safe.maxX)
+            y = (safe.minY + ((safe.maxY - safe.minY) * fractionY)).toInt().coerceIn(safe.minY, safe.maxY)
         }
         layoutParams = params
 
@@ -241,10 +333,10 @@ class FloatingBubbleService : Service() {
                         if (abs(dx) > 8 || abs(dy) > 8) dragged = true
                         if (dragged) {
                             val sizePx = dp(currentConfig.sizeDp.toFloat())
-                            val maxX = (screenWidth() - sizePx).coerceAtLeast(0)
-                            val maxY = (screenHeight() - sizePx).coerceAtLeast(0)
-                            lp.x = (initialX + dx).coerceIn(0, maxX)
-                            lp.y = (initialY + dy).coerceIn(dp(20f), maxY)
+                            val safe = computeSafeBounds(sizePx)
+                            lp.x = (initialX + dx).coerceIn(safe.minX, safe.maxX)
+                            lp.y = (initialY + dy).coerceIn(safe.minY, safe.maxY)
+                            saveFractionsFromLayout(lp.x, lp.y, sizePx)
                             runCatching { windowManager?.updateViewLayout(container, lp) }
                         }
                     }
@@ -267,15 +359,17 @@ class FloatingBubbleService : Service() {
         val lp = layoutParams ?: return
         val container = rootContainer ?: return
         val sizePx = dp(currentConfig.sizeDp.toFloat())
+        val safe = computeSafeBounds(sizePx)
         val midX = lp.x + sizePx / 2
-        val targetX = if (midX < screenWidth() / 2) dp(8f) else (screenWidth() - sizePx - dp(8f)).coerceAtLeast(0)
+        val targetX = if (midX < safe.usableWidth / 2) safe.minX else safe.maxX
 
         snapAnimator?.cancel()
         snapAnimator = ValueAnimator.ofInt(lp.x, targetX).apply {
             duration = 220L
             interpolator = DecelerateInterpolator()
             addUpdateListener { anim ->
-                lp.x = anim.animatedValue as Int
+                lp.x = (anim.animatedValue as Int).coerceIn(safe.minX, safe.maxX)
+                saveFractionsFromLayout(lp.x, lp.y, sizePx)
                 runCatching { windowManager?.updateViewLayout(container, lp) }
             }
             start()
@@ -287,11 +381,13 @@ class FloatingBubbleService : Service() {
         val bubble = bubbleView ?: return
         val pill = controlsPill ?: return
         val lp = layoutParams ?: return
+        val sizePx = dp(currentConfig.sizeDp.toFloat())
+        val safe = computeSafeBounds(sizePx)
 
         isExpanded = !isExpanded
         container.removeAllViews()
         if (isExpanded) {
-            val isOnRightHalf = lp.x > screenWidth() / 2
+            val isOnRightHalf = lp.x > (safe.minX + safe.maxX) / 2
             pill.visibility = View.VISIBLE
             if (isOnRightHalf) {
                 container.addView(pill)
@@ -318,7 +414,7 @@ class FloatingBubbleService : Service() {
         val sizePx = dp(config.sizeDp.toFloat())
         if (bubble.layoutParams.width != sizePx || bubble.layoutParams.height != sizePx) {
             bubble.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
-            runCatching { windowManager?.updateViewLayout(container, lp) }
+            repositionForCurrentBounds()
         }
         bubble.updateConfig(config)
         startOrUpdateSpin()
@@ -402,6 +498,7 @@ class FloatingBubbleService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         spinAnimator?.cancel()
         snapAnimator?.cancel()
         serviceScope.cancel()

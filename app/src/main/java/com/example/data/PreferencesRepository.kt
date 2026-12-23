@@ -41,6 +41,12 @@ class PreferencesRepository(private val context: Context) {
         // Theme style
         val APP_THEME_STYLE = stringPreferencesKey("app_theme_style")
 
+        // Background customization keys
+        val BG_PRESET = stringPreferencesKey("bg_preset")
+        val BG_CUSTOM_PATH = stringPreferencesKey("bg_custom_path")
+        val BG_DIM_OVERLAY = floatPreferencesKey("bg_dim_overlay")
+        val BG_BLUR_DP = floatPreferencesKey("bg_blur_dp")
+
         // Real-time DSP Equalizer keys
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_BANDS_MB = stringPreferencesKey("eq_bands_mb")
@@ -66,6 +72,10 @@ class PreferencesRepository(private val context: Context) {
         val themeStyle = prefs[Keys.APP_THEME_STYLE]?.let { name ->
             AppThemeStyle.entries.firstOrNull { it.name == name }
         } ?: AppThemeStyle.EMERALD_FOREST
+
+        val bgPreset = prefs[Keys.BG_PRESET]?.let { name ->
+            BackgroundPreset.entries.firstOrNull { it.name == name }
+        } ?: BackgroundPreset.NONE
 
         val bandsMb = prefs[Keys.EQ_BANDS_MB]
             ?.split(",")
@@ -97,6 +107,12 @@ class PreferencesRepository(private val context: Context) {
                 usePipFallback = prefs[Keys.BUBBLE_USE_PIP_FALLBACK] ?: false,
             ),
             appThemeStyle = themeStyle,
+            backgroundConfig = BackgroundConfig(
+                preset = bgPreset,
+                customImagePath = prefs[Keys.BG_CUSTOM_PATH],
+                dimOverlay = (prefs[Keys.BG_DIM_OVERLAY] ?: 0.52f).coerceIn(0.08f, 0.92f),
+                blurDp = (prefs[Keys.BG_BLUR_DP] ?: 0f).coerceIn(0f, 24f),
+            ),
             eqConfig = EqualizerConfig(
                 enabled = prefs[Keys.EQ_ENABLED] ?: false,
                 bandsMb = bandsMb,
@@ -165,6 +181,20 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setAppThemeStyle(style: AppThemeStyle) {
         context.sonoraDataStore.edit { it[Keys.APP_THEME_STYLE] = style.name }
+    }
+
+    suspend fun saveBackgroundConfig(config: BackgroundConfig) {
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.BG_PRESET] = config.preset.name
+            val path = config.customImagePath
+            if (path.isNullOrBlank()) {
+                prefs.remove(Keys.BG_CUSTOM_PATH)
+            } else {
+                prefs[Keys.BG_CUSTOM_PATH] = path
+            }
+            prefs[Keys.BG_DIM_OVERLAY] = config.dimOverlay.coerceIn(0.08f, 0.92f)
+            prefs[Keys.BG_BLUR_DP] = config.blurDp.coerceIn(0f, 24f)
+        }
     }
 
     suspend fun saveEqConfig(config: EqualizerConfig) {

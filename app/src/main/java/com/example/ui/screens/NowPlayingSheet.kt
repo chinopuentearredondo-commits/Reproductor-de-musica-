@@ -1,14 +1,19 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,25 +55,34 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.BackgroundConfig
 import com.example.data.ListeningStatsSummary
 import com.example.data.PlaybackUiState
 import com.example.data.RepeatModeState
 import com.example.data.ThumbnailStyle
 import com.example.ui.components.AlbumArtThumbnail
+import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import com.example.ui.theme.SonoraAmberStar
 import com.example.ui.theme.SonoraBgForestMid
 import com.example.ui.theme.SonoraBgForestTop
@@ -85,6 +99,7 @@ import com.example.ui.theme.SonoraTextSecondary
 fun NowPlayingScreen(
     playback: PlaybackUiState,
     stats: ListeningStatsSummary,
+    backgroundConfig: BackgroundConfig = BackgroundConfig(),
     onClose: () -> Unit,
     onMinimizeBubble: () -> Unit,
     onOpenSleepTimer: () -> Unit,
@@ -102,21 +117,27 @@ fun NowPlayingScreen(
     val track = playback.currentTrack ?: return
     val duration = playback.durationMs.coerceAtLeast(1L)
     val progress = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val dragOffset = remember { Animatable(0f) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(SonoraBgForestTop, SonoraBgForestMid, SonoraBgObsidian),
-                ),
-            )
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 20.dp, vertical = 8.dp),
+            // Absorb all taps/clicks so empty spots never fall through to the song list underneath
+            .pointerInput(Unit) {
+                detectTapGestures { /* consume stray tap */ }
+            },
     ) {
+        SonoraBackgroundLayer(config = backgroundConfig)
+
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(horizontal = 20.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             // Top bar
@@ -177,57 +198,146 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.weight(0.6f))
 
-            // Hero Album Art
+            // Swipeable Hero Album Art + Track Info (swipe left = previous, swipe right = next)
             Box(
                 modifier = Modifier
-                    .size(276.dp)
-                    .shadow(28.dp, RoundedCornerShape(34.dp), ambientColor = SonoraIndigoBadge, spotColor = SonoraMintAccent),
+                    .fillMaxWidth()
+                    .pointerInput(track.id, swipeThresholdPx) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                scope.launch {
+                                    val next = (dragOffset.value + dragAmount).coerceIn(-280f, 280f)
+                                    dragOffset.snapTo(next)
+                                }
+                            },
+                            onDragEnd = {
+                                val finalDrag = dragOffset.value
+                                when {
+                                    finalDrag < -swipeThresholdPx -> onPrevious()
+                                    finalDrag > swipeThresholdPx -> onNext()
+                                }
+                                scope.launch {
+                                    dragOffset.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    )
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch {
+                                    dragOffset.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    .testTag("now_playing_swipe_area"),
                 contentAlignment = Alignment.Center,
             ) {
-                AlbumArtThumbnail(
-                    track = track,
-                    style = ThumbnailStyle.SQUARE,
-                    width = 276.dp,
-                    height = 276.dp,
-                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(34.dp)),
-                )
+                val indicatorAlpha = (abs(dragOffset.value) / swipeThresholdPx).coerceIn(0f, 1f)
+                if (dragOffset.value < -12f) {
+                    Surface(
+                        shape = CircleShape,
+                        color = SonoraSurfacePill.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 4.dp)
+                            .alpha(indicatorAlpha),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Anterior",
+                            tint = SonoraMintAccent,
+                            modifier = Modifier.padding(10.dp).size(26.dp),
+                        )
+                    }
+                } else if (dragOffset.value > 12f) {
+                    Surface(
+                        shape = CircleShape,
+                        color = SonoraSurfacePill.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 4.dp)
+                            .alpha(indicatorAlpha),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = SonoraMintAccent,
+                            modifier = Modifier.padding(10.dp).size(26.dp),
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.graphicsLayer {
+                        translationX = dragOffset.value * 0.48f
+                        rotationZ = (dragOffset.value / 160f) * 2.2f
+                    },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(276.dp)
+                            .shadow(
+                                28.dp,
+                                RoundedCornerShape(34.dp),
+                                ambientColor = SonoraIndigoBadge,
+                                spotColor = SonoraMintAccent,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AlbumArtThumbnail(
+                            track = track,
+                            style = ThumbnailStyle.SQUARE,
+                            width = 276.dp,
+                            height = 276.dp,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(34.dp)),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
+
+                    // Subtle audio format & metadata pill
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SonoraSurfacePill.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                    ) {
+                        val yr = if (track.year > 0) " • ${track.year}" else ""
+                        Text(
+                            text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SonoraTextSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    // Track Title & Artist
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = SonoraTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${track.artist} — ${track.album}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = SonoraTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Subtle audio format & metadata pill
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = SonoraSurfacePill.copy(alpha = 0.65f),
-                border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
-            ) {
-                val yr = if (track.year > 0) " • ${track.year}" else ""
-                Text(
-                    text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SonoraTextSecondary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                )
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-
-            // Track Title & Artist
-            Text(
-                text = track.title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = SonoraTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "${track.artist} — ${track.album}",
-                style = MaterialTheme.typography.bodyLarge,
-                color = SonoraTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
 
             Spacer(modifier = Modifier.height(12.dp))
 

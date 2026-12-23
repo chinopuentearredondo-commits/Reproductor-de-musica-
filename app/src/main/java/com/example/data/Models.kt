@@ -56,6 +56,21 @@ enum class AppThemeStyle(
     PAPER_MINT("Marfil Claro", "Estilo luminoso minimalista", isDark = false),
 }
 
+enum class BackgroundPreset(val displayName: String) {
+    NONE("Degradado"),
+    NEBULA("Nebulosa"),
+    WAVES("Ondas"),
+    VINYL("Estudio"),
+    CUSTOM("Tu foto"),
+}
+
+data class BackgroundConfig(
+    val preset: BackgroundPreset = BackgroundPreset.NONE,
+    val customImagePath: String? = null,
+    val dimOverlay: Float = 0.52f,
+    val blurDp: Float = 0f,
+)
+
 enum class BubbleRingColor(val hex: String, val label: String) {
     MINT("#6FE3A8", "Menta"),
     INDIGO("#7786E0", "Índigo"),
@@ -136,6 +151,7 @@ data class UserPreferences(
     val sleepFadeOut: Boolean = true,
     val bubbleConfig: FloatingBubbleConfig = FloatingBubbleConfig(),
     val appThemeStyle: AppThemeStyle = AppThemeStyle.EMERALD_FOREST,
+    val backgroundConfig: BackgroundConfig = BackgroundConfig(),
     val eqConfig: EqualizerConfig = EqualizerConfig(),
 )
 

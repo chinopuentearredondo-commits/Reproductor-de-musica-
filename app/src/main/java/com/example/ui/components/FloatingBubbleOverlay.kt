@@ -200,11 +200,20 @@ fun FloatingBubbleOverlay(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val density = LocalDensity.current
             val bubbleSizePx = with(density) { config.sizeDp.dp.toPx() }
+            val safePadPx = with(density) { 8.dp.toPx() }
             val maxXPx = (with(density) { maxWidth.toPx() } - bubbleSizePx).coerceAtLeast(0f)
             val maxYPx = (with(density) { maxHeight.toPx() } - bubbleSizePx).coerceAtLeast(0f)
 
-            val offsetX = remember { Animatable(maxXPx - with(density) { 12.dp.toPx() }) }
-            val offsetY = remember { Animatable(maxYPx * 0.55f) }
+            var fracX by remember { mutableFloatStateOf(0.95f) }
+            var fracY by remember { mutableFloatStateOf(0.55f) }
+
+            val offsetX = remember { Animatable((fracX * maxXPx).coerceIn(0f, maxXPx)) }
+            val offsetY = remember { Animatable((fracY * maxYPx).coerceIn(0f, maxYPx)) }
+
+            LaunchedEffect(maxXPx, maxYPx, config.sizeDp) {
+                offsetX.snapTo((fracX * maxXPx).coerceIn(safePadPx.coerceAtMost(maxXPx), (maxXPx - safePadPx).coerceAtLeast(0f)))
+                offsetY.snapTo((fracY * maxYPx).coerceIn(safePadPx.coerceAtMost(maxYPx), (maxYPx - safePadPx).coerceAtLeast(0f)))
+            }
 
             val isOnRightHalf = offsetX.value > maxXPx / 2f
 
@@ -244,16 +253,22 @@ fun FloatingBubbleOverlay(
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
+                                        val nextX = (offsetX.value + dragAmount.x).coerceIn(0f, maxXPx)
+                                        val nextY = (offsetY.value + dragAmount.y).coerceIn(0f, maxYPx)
+                                        fracX = if (maxXPx > 0f) (nextX / maxXPx).coerceIn(0f, 1f) else 0f
+                                        fracY = if (maxYPx > 0f) (nextY / maxYPx).coerceIn(0f, 1f) else 0f
                                         scope.launch {
-                                            offsetX.snapTo((offsetX.value + dragAmount.x).coerceIn(0f, maxXPx))
-                                            offsetY.snapTo((offsetY.value + dragAmount.y).coerceIn(0f, maxYPx))
+                                            offsetX.snapTo(nextX)
+                                            offsetY.snapTo(nextY)
                                         }
                                     },
                                     onDragEnd = {
                                         if (config.snapToEdge) {
-                                            val target = if (offsetX.value < maxXPx / 2f) 8f else maxXPx - 8f
+                                            val target = if (offsetX.value < maxXPx / 2f) safePadPx else maxXPx - safePadPx
+                                            val clampedTarget = target.coerceIn(0f, maxXPx)
+                                            fracX = if (maxXPx > 0f) (clampedTarget / maxXPx).coerceIn(0f, 1f) else 0f
                                             scope.launch {
-                                                offsetX.animateTo(target.coerceIn(0f, maxXPx), tween(220))
+                                                offsetX.animateTo(clampedTarget, tween(220))
                                             }
                                         }
                                     },

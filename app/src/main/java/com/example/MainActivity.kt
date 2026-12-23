@@ -20,6 +20,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
@@ -64,8 +65,11 @@ import com.example.ui.components.FloatingBubbleOverlay
 import com.example.ui.components.FolderPickerSheet
 import com.example.ui.components.ListOptionsBottomSheet
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.SonoraContextMenuDialog
+import com.example.ui.components.clearCustomBackgroundFiles
+import com.example.ui.components.saveCustomBackgroundImage
 import com.example.ui.screens.AddToPlaylistBottomSheet
 import com.example.ui.screens.BubbleCustomizerBottomSheet
 import com.example.ui.screens.ControlStudioScreen
@@ -454,6 +458,24 @@ private fun SonoraMainRoot(
         viewModel.importPlaylists(parsed)
     }
 
+    val backgroundPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri: Uri? ->
+        uri ?: return@rememberLauncherForActivityResult
+        val savedPath = saveCustomBackgroundImage(context, uri)
+        if (savedPath != null) {
+            viewModel.setCustomBackgroundImage(savedPath)
+        } else {
+            viewModel.showMessage("No se pudo cargar la imagen seleccionada")
+        }
+    }
+
+    val launchBackgroundPicker: () -> Unit = {
+        backgroundPhotoPicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+        )
+    }
+
     BackHandler(enabled = true) {
         val handled = viewModel.handleBackPressed()
         if (!handled && context is ComponentActivity) {
@@ -465,21 +487,10 @@ private fun SonoraMainRoot(
         allRawTracks.map { it.format.uppercase() }.distinct().sorted()
     }
 
-    // Atmospheric background gradient matching screenshots (forest-green top fading into obsidian)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to SonoraBgForestTop,
-                        0.32f to SonoraBgForestMid,
-                        0.72f to SonoraBgObsidian,
-                        1.0f to SonoraBgObsidian,
-                    ),
-                ),
-            ),
-    ) {
+    // Customizable background (theme gradient, preset wallpaper, or user gallery photo)
+    Box(modifier = Modifier.fillMaxSize()) {
+        SonoraBackgroundLayer(config = prefs.backgroundConfig)
+
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -678,6 +689,7 @@ private fun SonoraMainRoot(
             NowPlayingScreen(
                 playback = playback,
                 stats = stats,
+                backgroundConfig = prefs.backgroundConfig,
                 onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                 onMinimizeBubble = {
                     if (hasOverlayPermission) {
@@ -785,7 +797,15 @@ private fun SonoraMainRoot(
         if (dialogs.showThemePickerSheet) {
             ThemeStyleBottomSheet(
                 currentStyle = prefs.appThemeStyle,
+                backgroundConfig = prefs.backgroundConfig,
                 onSelectStyle = { viewModel.setAppThemeStyle(it) },
+                onSelectBackgroundPreset = { viewModel.selectBackgroundPreset(it) },
+                onPickCustomBackground = launchBackgroundPicker,
+                onUpdateBackgroundConfig = { transform -> viewModel.updateBackgroundConfig(transform) },
+                onResetBackground = {
+                    clearCustomBackgroundFiles(context)
+                    viewModel.resetBackgroundConfig()
+                },
                 onDismiss = { viewModel.updateDialogs { it.copy(showThemePickerSheet = false) } },
             )
         }

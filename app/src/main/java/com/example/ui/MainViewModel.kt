@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppThemeStyle
 import com.example.data.AudioFolder
 import com.example.data.AudioTrack
+import com.example.data.BackgroundConfig
+import com.example.data.BackgroundPreset
 import com.example.data.EqualizerState
 import com.example.data.FloatingBubbleConfig
 import com.example.data.ImportedPlaylistData
@@ -327,6 +329,40 @@ class MainViewModel(
         viewModelScope.launch {
             preferences.setAppThemeStyle(style)
             _messages.tryEmit("Estilo: ${style.displayName}")
+        }
+    }
+
+    fun selectBackgroundPreset(preset: BackgroundPreset) {
+        viewModelScope.launch {
+            val current = userPreferences.value.backgroundConfig
+            preferences.saveBackgroundConfig(current.copy(preset = preset))
+        }
+    }
+
+    fun updateBackgroundConfig(transform: (BackgroundConfig) -> BackgroundConfig) {
+        viewModelScope.launch {
+            val next = transform(userPreferences.value.backgroundConfig)
+            preferences.saveBackgroundConfig(next)
+        }
+    }
+
+    fun setCustomBackgroundImage(path: String) {
+        viewModelScope.launch {
+            val current = userPreferences.value.backgroundConfig
+            preferences.saveBackgroundConfig(
+                current.copy(
+                    preset = BackgroundPreset.CUSTOM,
+                    customImagePath = path,
+                ),
+            )
+            _messages.tryEmit("Fondo personalizado aplicado")
+        }
+    }
+
+    fun resetBackgroundConfig() {
+        viewModelScope.launch {
+            preferences.saveBackgroundConfig(BackgroundConfig())
+            _messages.tryEmit("Fondo restablecido")
         }
     }
 

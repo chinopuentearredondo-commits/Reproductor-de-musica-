@@ -216,19 +216,19 @@ fun ControlStudioScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = "Estilos y temas",
+                                    text = "Estilos y fondos",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = SonoraTextPrimary,
                                 )
                                 Text(
-                                    text = "Activo: ${currentThemeStyle.displayName}",
+                                    text = "Tema: ${currentThemeStyle.displayName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SonoraTextSecondary,
                                 )
                             }
                         }
                         TextButton(onClick = onOpenThemesSheet) {
-                            Text("Ver todos", color = SonoraMintAccent)
+                            Text("Personalizar", color = SonoraMintAccent)
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))

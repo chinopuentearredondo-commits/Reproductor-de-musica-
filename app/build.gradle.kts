@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.sonoraplayer.kqzmvp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 7
-    versionName = "7.0"
+    versionCode = 9
+    versionName = "9.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
