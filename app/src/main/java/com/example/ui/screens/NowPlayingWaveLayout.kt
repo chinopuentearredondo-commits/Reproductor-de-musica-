@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -59,11 +63,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -73,8 +83,11 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -87,6 +100,7 @@ import com.example.data.NavTab
 import com.example.data.PlaybackUiState
 import com.example.data.RepeatModeState
 import com.example.data.ThumbnailStyle
+import com.example.playback.WaveformExtractor
 import com.example.ui.components.AlbumArtThumbnail
 import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
@@ -96,11 +110,12 @@ import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfacePill
 import com.example.ui.theme.SonoraSurfacePillBorder
 import com.example.ui.theme.SonoraSurfaceSheet
-import com.example.ui.theme.SonoraTextMuted
 import com.example.ui.theme.SonoraTextPrimary
 import com.example.ui.theme.SonoraTextSecondary
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 /**
  * Alternate Poweramp-inspired Now Playing layout modeled after the user's photo #2:
@@ -137,12 +152,73 @@ fun NowPlayingWaveLayout(
 ) {
     val track = playback.currentTrack ?: return
     val duration = playback.durationMs.coerceAtLeast(1L)
-    val progress = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
     val dragOffset = remember { Animatable(0f) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+
+    // Real audio waveform extracted from the track's file (cached in memory + disk)
+    var waveformAmplitudes by remember(track.id) { mutableStateOf<FloatArray?>(null) }
+    LaunchedEffect(track.id, track.contentUri, track.durationMs, track.fileSizeBytes) {
+        val result = WaveformExtractor.extractWaveform(
+            context = context,
+            trackId = track.id,
+            contentUri = track.contentUri,
+            durationMs = duration,
+            fileSizeBytes = track.fileSizeBytes,
+        )
+        waveformAmplitudes = result.amplitudes
+    }
+
+    // Silky-smooth frame-interpolated playback clock (avoids 500ms/1s discrete jumps)
+    var isDraggingWaveform by remember(track.id) { mutableStateOf(false) }
+    var anchorPosMs by remember(track.id) { mutableDoubleStateOf(playback.positionMs.toDouble()) }
+    var anchorTimeNanos by remember(track.id) { mutableLongStateOf(SystemClock.elapsedRealtimeNanos()) }
+    var smoothPosMs by remember(track.id) { mutableDoubleStateOf(playback.positionMs.toDouble()) }
+
+    val latestIsPlaying by rememberUpdatedState(playback.isPlaying)
+    LaunchedEffect(track.id, playback.positionMs, playback.isPlaying) {
+        if (isDraggingWaveform) return@LaunchedEffect
+        val nowNanos = SystemClock.elapsedRealtimeNanos()
+        val extrapolated = if (playback.isPlaying) {
+            (anchorPosMs + (nowNanos - anchorTimeNanos) / 1_000_000.0)
+                .coerceIn(0.0, duration.toDouble())
+        } else {
+            anchorPosMs
+        }
+        val target = playback.positionMs.toDouble().coerceIn(0.0, duration.toDouble())
+        val drift = abs(target - extrapolated)
+        if (!playback.isPlaying || drift >= 220.0) {
+            anchorPosMs = target
+            anchorTimeNanos = nowNanos
+            smoothPosMs = target
+        } else {
+            // Gently absorb minor clock drift without causing visible backward jerks
+            anchorPosMs = extrapolated + (target - extrapolated) * 0.35
+            anchorTimeNanos = nowNanos
+        }
+    }
+
+    LaunchedEffect(track.id, playback.isPlaying, isDraggingWaveform, lowPowerMode, duration) {
+        if (!playback.isPlaying || isDraggingWaveform) return@LaunchedEffect
+        val minFrameStepNanos = if (lowPowerMode) 32_000_000L else 0L // ~30fps in Game Mode, native 60/120fps normally
+        var lastEmitNanos = 0L
+        while (latestIsPlaying && !isDraggingWaveform) {
+            withFrameNanos { frameNanos ->
+                if (minFrameStepNanos == 0L || frameNanos - lastEmitNanos >= minFrameStepNanos) {
+                    val elapsedMs = (SystemClock.elapsedRealtimeNanos() - anchorTimeNanos) / 1_000_000.0
+                    smoothPosMs = (anchorPosMs + elapsedMs).coerceIn(0.0, duration.toDouble())
+                    lastEmitNanos = frameNanos
+                }
+            }
+        }
+    }
+
+    val displaySeconds by remember(track.id) {
+        derivedStateOf { (smoothPosMs.toLong().coerceIn(0L, duration)) / 1000L }
+    }
 
     val liked = track.rating >= 4
     val disliked = track.rating == 1
@@ -554,34 +630,57 @@ fun NowPlayingWaveLayout(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.55f))
+            Spacer(modifier = Modifier.weight(0.45f))
 
-            // Hero Waveform Seekbar with Overlaid Centered Circular Transport Cluster
+            // Unobstructed Poweramp-style scrolling real audio waveform seekbar
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(148.dp)
-                    .padding(horizontal = 10.dp),
+                    .height(104.dp)
+                    .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 InteractiveWaveformSeekbar(
                     trackId = track.id,
-                    progress = progress,
+                    amplitudes = waveformAmplitudes,
+                    smoothPosMsProvider = { smoothPosMs },
                     durationMs = duration,
-                    onSeekTo = onSeekTo,
+                    isDragging = isDraggingWaveform,
+                    onDragStart = {
+                        isDraggingWaveform = true
+                    },
+                    onDragProgress = { newPosMs ->
+                        smoothPosMs = newPosMs.coerceIn(0.0, duration.toDouble())
+                    },
+                    onCommitSeek = { targetMs ->
+                        val clamped = targetMs.coerceIn(0L, duration)
+                        val nowNanos = SystemClock.elapsedRealtimeNanos()
+                        anchorPosMs = clamped.toDouble()
+                        anchorTimeNanos = nowNanos
+                        smoothPosMs = clamped.toDouble()
+                        isDraggingWaveform = false
+                        onSeekTo(clamped)
+                    },
+                    onDragCancel = {
+                        val nowNanos = SystemClock.elapsedRealtimeNanos()
+                        anchorPosMs = playback.positionMs.toDouble()
+                        anchorTimeNanos = nowNanos
+                        smoothPosMs = playback.positionMs.toDouble()
+                        isDraggingWaveform = false
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Time badges tucked beneath the waveform edges
+                // Time badges tucked cleanly beneath waveform outer edges
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = Color.Black.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 4.dp, bottom = 10.dp),
+                        .padding(start = 6.dp, bottom = 2.dp),
                 ) {
                     Text(
-                        text = formatDurationMs(playback.positionMs),
+                        text = formatDurationMs(displaySeconds * 1000L),
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = SonoraTextPrimary,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
@@ -593,7 +692,7 @@ fun NowPlayingWaveLayout(
                     color = Color.Black.copy(alpha = 0.72f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(end = 4.dp, bottom = 10.dp),
+                        .padding(end = 6.dp, bottom = 2.dp),
                 ) {
                     Text(
                         text = formatDurationMs(playback.durationMs),
@@ -602,114 +701,130 @@ fun NowPlayingWaveLayout(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                     )
                 }
+            }
 
-                // Overlaid 5-button circular transport cluster (matching photo #2!)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 5-button circular transport cluster right below the unobstructed waveform
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Outer left: -10s rewind
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.48f),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val target = (smoothPosMs.toLong() - 10_000L).coerceAtLeast(0L)
+                            anchorPosMs = target.toDouble()
+                            anchorTimeNanos = SystemClock.elapsedRealtimeNanos()
+                            smoothPosMs = target.toDouble()
+                            onSeekTo(target)
+                        }
+                        .testTag("wave_rewind_10"),
                 ) {
-                    // Outer left: -10s rewind
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.42f),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { onSeekTo((playback.positionMs - 10_000L).coerceAtLeast(0L)) }
-                            .testTag("wave_rewind_10"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.FastRewind,
-                                contentDescription = "Retroceder 10 segundos",
-                                tint = SonoraTextPrimary.copy(alpha = 0.9f),
-                                modifier = Modifier.size(22.dp),
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.FastRewind,
+                            contentDescription = "Retroceder 10 segundos",
+                            tint = SonoraTextPrimary.copy(alpha = 0.9f),
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
+                }
 
-                    // Inner left: Previous track
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onPrevious)
-                            .testTag("wave_prev_track"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.SkipPrevious,
-                                contentDescription = stringResource(R.string.cd_prev_track),
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
+                // Inner left: Previous track
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onPrevious)
+                        .testTag("wave_prev_track"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = stringResource(R.string.cd_prev_track),
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
                     }
+                }
 
-                    // Center hero: Play / Pause
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.94f),
-                        border = BorderStroke(1.5.dp, SonoraMintAccent.copy(alpha = 0.7f)),
-                        modifier = Modifier
-                            .size(78.dp)
-                            .shadow(16.dp, CircleShape, ambientColor = SonoraMintAccent, spotColor = SonoraMintAccent)
-                            .clip(CircleShape)
-                            .clickable(onClick = onTogglePlayPause)
-                            .testTag("wave_play_pause"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = stringResource(R.string.cd_play_pause),
-                                tint = Color.White,
-                                modifier = Modifier.size(44.dp),
-                            )
-                        }
+                // Center hero: Play / Pause
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.94f),
+                    border = BorderStroke(1.5.dp, SonoraMintAccent.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .size(72.dp)
+                        .shadow(14.dp, CircleShape, ambientColor = SonoraMintAccent, spotColor = SonoraMintAccent)
+                        .clip(CircleShape)
+                        .clickable(onClick = onTogglePlayPause)
+                        .testTag("wave_play_pause"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = stringResource(R.string.cd_play_pause),
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp),
+                        )
                     }
+                }
 
-                    // Inner right: Next track
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = onNext)
-                            .testTag("wave_next_track"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.SkipNext,
-                                contentDescription = stringResource(R.string.cd_next_track),
-                                tint = Color.White,
-                                modifier = Modifier.size(30.dp),
-                            )
-                        }
+                // Inner right: Next track
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.88f),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onNext)
+                        .testTag("wave_next_track"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.cd_next_track),
+                            tint = Color.White,
+                            modifier = Modifier.size(28.dp),
+                        )
                     }
+                }
 
-                    // Outer right: +10s forward
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.42f),
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { onSeekTo((playback.positionMs + 10_000L).coerceAtMost(duration)) }
-                            .testTag("wave_forward_10"),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.FastForward,
-                                contentDescription = "Adelantar 10 segundos",
-                                tint = SonoraTextPrimary.copy(alpha = 0.9f),
-                                modifier = Modifier.size(22.dp),
-                            )
+                // Outer right: +10s forward
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.48f),
+                    border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            val target = (smoothPosMs.toLong() + 10_000L).coerceAtMost(duration)
+                            anchorPosMs = target.toDouble()
+                            anchorTimeNanos = SystemClock.elapsedRealtimeNanos()
+                            smoothPosMs = target.toDouble()
+                            onSeekTo(target)
                         }
+                        .testTag("wave_forward_10"),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.FastForward,
+                            contentDescription = "Adelantar 10 segundos",
+                            tint = SonoraTextPrimary.copy(alpha = 0.9f),
+                            modifier = Modifier.size(22.dp),
+                        )
                     }
                 }
             }
@@ -772,73 +887,182 @@ private fun CompactActionPill(
     }
 }
 
+/**
+ * Poweramp-inspired horizontally scrolling waveform seekbar driven by real PCM audio loudness
+ * (quiet sections stay low, silence flattens near zero, loud drops rise tall) with a crisp
+ * centered vertical hairline playhead separating dimmed played bars from bright unplayed bars.
+ * Reads playback progress smoothly inside DrawScope so playback glides pixel-by-pixel with
+ * zero discrete bar jumping and zero unnecessary full-screen recompositions.
+ */
 @Composable
 private fun InteractiveWaveformSeekbar(
     trackId: String,
-    progress: Float,
+    amplitudes: FloatArray?,
+    smoothPosMsProvider: () -> Double,
     durationMs: Long,
-    onSeekTo: (Long) -> Unit,
+    isDragging: Boolean,
+    onDragStart: () -> Unit,
+    onDragProgress: (Double) -> Unit,
+    onCommitSeek: (Long) -> Unit,
+    onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val barCount = 54
-    val amplitudes = remember(trackId) {
-        var seed = trackId.hashCode().toLong() * 1103515245L + 12345L
-        List(barCount) { idx ->
-            seed = (seed * 6364136223846793005L + 1442695040888963407L)
-            val pseudo = ((seed ushr 33) and 0x7FFFFFFFL).toFloat() / Int.MAX_VALUE.toFloat()
-            val envelope = when {
-                idx < 4 || idx > barCount - 5 -> 0.25f + pseudo * 0.22f
-                idx % 12 in 4..8 -> 0.65f + pseudo * 0.35f
-                else -> 0.35f + pseudo * 0.52f
-            }
-            envelope.coerceIn(0.14f, 1.0f)
-        }
-    }
+    val density = LocalDensity.current
+    val barPitchPx = with(density) { 6.5.dp.toPx() }
+    val barWidthPx = with(density) { 3.8.dp.toPx() }
+    val edgeFadePx = with(density) { 26.dp.toPx() }
+    val minBarHeightPx = with(density) { 2.5.dp.toPx() }
+    val playheadWidthPx = with(density) { 1.8.dp.toPx() }
+    val playheadHaloWidthPx = with(density) { 4.dp.toPx() }
 
-    val playedColor = SonoraMintAccent.copy(alpha = 0.52f)
-    val unplayedColor = SonoraTextPrimary.copy(alpha = 0.72f)
-    val markerColor = SonoraMintAccent
+    val bucketCount = amplitudes?.size ?: 200
+    val totalWaveWidthPx = (bucketCount * barPitchPx).coerceAtLeast(1f)
+
+    // Smoothly rise from calm baseline once real waveform finishes extracting
+    val reveal by animateFloatAsState(
+        targetValue = if (amplitudes != null) 1f else 0f,
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "waveform_reveal",
+    )
+
+    val playedColor = SonoraTextPrimary.copy(alpha = 0.25f)
+    val unplayedColor = SonoraTextPrimary.copy(alpha = 0.90f)
+    val playheadColor = if (isDragging) SonoraMintAccent else SonoraTextPrimary.copy(alpha = 0.92f)
+    val playheadHaloColor = Color.Black.copy(alpha = 0.36f)
+    val baselineColor = SonoraTextPrimary.copy(alpha = 0.22f)
+
+    val latestPosProvider by rememberUpdatedState(smoothPosMsProvider)
+    val latestOnCommitSeek by rememberUpdatedState(onCommitSeek)
+    val latestOnDragProgress by rememberUpdatedState(onDragProgress)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
     Canvas(
         modifier = modifier
-            .pointerInput(trackId, durationMs) {
+            .pointerInput(trackId, durationMs, totalWaveWidthPx) {
                 detectTapGestures { offset ->
-                    val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onSeekTo((frac * durationMs).toLong())
+                    val centerX = size.width / 2f
+                    val deltaFrac = (offset.x - centerX) / totalWaveWidthPx
+                    val currentMs = latestPosProvider()
+                    val targetMs = (currentMs + deltaFrac * durationMs)
+                        .toLong()
+                        .coerceIn(0L, durationMs)
+                    latestOnCommitSeek(targetMs)
                 }
             }
-            .pointerInput(trackId, durationMs) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    onSeekTo((frac * durationMs).toLong())
-                }
+            .pointerInput(trackId, durationMs, totalWaveWidthPx) {
+                var dragPosMs = 0.0
+                detectHorizontalDragGestures(
+                    onDragStart = {
+                        dragPosMs = latestPosProvider()
+                        latestOnDragStart()
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        // Drag left = advance forward; drag right = rewind
+                        val deltaMs = (-dragAmount / totalWaveWidthPx) * durationMs
+                        dragPosMs = (dragPosMs + deltaMs).coerceIn(0.0, durationMs.toDouble())
+                        latestOnDragProgress(dragPosMs)
+                    },
+                    onDragEnd = {
+                        latestOnCommitSeek(dragPosMs.toLong().coerceIn(0L, durationMs))
+                    },
+                    onDragCancel = {
+                        latestOnDragCancel()
+                    },
+                )
             }
             .testTag("wave_seekbar"),
     ) {
         val totalW = size.width
         val totalH = size.height
-        val slotW = totalW / barCount
-        val barW = (slotW * 0.58f).coerceAtLeast(2.dp.toPx())
-        val maxBarH = totalH * 0.88f
+        val centerX = totalW / 2f
         val centerY = totalH / 2f
-        val activeIndex = (progress * barCount).toInt()
+        val maxBarH = totalH * 0.86f
+        val corner = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
 
-        amplitudes.forEachIndexed { idx, amp ->
-            val x = idx * slotW + (slotW - barW) / 2f
-            val h = (maxBarH * amp).coerceAtLeast(6.dp.toPx())
-            val y = centerY - h / 2f
-            val color = when {
-                idx < activeIndex -> playedColor
-                idx == activeIndex -> markerColor
-                else -> unplayedColor
-            }
-            drawRoundRect(
-                color = color,
-                topLeft = Offset(x, y),
-                size = Size(barW, h),
-                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+        val currentMs = latestPosProvider()
+        val smoothProgress = (currentMs / durationMs.coerceAtLeast(1L).toDouble())
+            .coerceIn(0.0, 1.0)
+            .toFloat()
+
+        // Calm horizontal hairline while extracting real PCM peaks (never fake random bars)
+        val wave = amplitudes
+        if (wave == null || wave.isEmpty()) {
+            val startX = (centerX - smoothProgress * totalWaveWidthPx).coerceAtLeast(0f)
+            val endX = (centerX + (1f - smoothProgress) * totalWaveWidthPx).coerceAtMost(totalW)
+            drawLine(
+                color = baselineColor,
+                start = Offset(startX, centerY),
+                end = Offset(endX, centerY),
+                strokeWidth = minBarHeightPx,
+                cap = StrokeCap.Round,
             )
+        } else {
+            val n = wave.size
+            val scrollOffsetPx = smoothProgress * totalWaveWidthPx
+
+            // Draw only bars visible inside the viewport for minimal GPU work
+            val firstFrac = (scrollOffsetPx - centerX - barWidthPx) / totalWaveWidthPx
+            val lastFrac = (scrollOffsetPx + (totalW - centerX) + barWidthPx) / totalWaveWidthPx
+            val firstIdx = floor(firstFrac * n).toInt().coerceIn(0, n - 1)
+            val lastIdx = ceil(lastFrac * n).toInt().coerceIn(0, n - 1)
+
+            fun drawVisibleBars(baseColor: Color) {
+                for (idx in firstIdx..lastIdx) {
+                    val barCenterFrac = (idx + 0.5f) / n
+                    val barCenterX = centerX + (barCenterFrac - smoothProgress) * totalWaveWidthPx
+                    val leftEdgeFactor = (barCenterX / edgeFadePx).coerceIn(0f, 1f)
+                    val rightEdgeFactor = ((totalW - barCenterX) / edgeFadePx).coerceIn(0f, 1f)
+                    val edgeAlpha = leftEdgeFactor.coerceAtMost(rightEdgeFactor)
+                    if (edgeAlpha <= 0.01f) continue
+
+                    val rawAmp = wave[idx].coerceIn(0f, 1f) * reveal
+                    val barH = if (rawAmp <= 0.04f) {
+                        minBarHeightPx
+                    } else {
+                        (maxBarH * rawAmp).coerceAtLeast(minBarHeightPx)
+                    }
+                    val topY = centerY - barH / 2f
+                    val drawColor = if (edgeAlpha < 0.99f) {
+                        baseColor.copy(alpha = baseColor.alpha * edgeAlpha)
+                    } else {
+                        baseColor
+                    }
+                    drawRoundRect(
+                        color = drawColor,
+                        topLeft = Offset(barCenterX - barWidthPx / 2f, topY),
+                        size = Size(barWidthPx, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+
+            // Two sub-pixel clipped passes split cleanly down the center playhead line
+            clipRect(left = 0f, top = 0f, right = centerX, bottom = totalH) {
+                drawVisibleBars(playedColor)
+            }
+            clipRect(left = centerX, top = 0f, right = totalW, bottom = totalH) {
+                drawVisibleBars(unplayedColor)
+            }
         }
+
+        // Crisp vertical hairline playhead centered at x = width / 2
+        val lineTop = totalH * 0.04f
+        val lineBottom = totalH * 0.96f
+        drawLine(
+            color = playheadHaloColor,
+            start = Offset(centerX, lineTop),
+            end = Offset(centerX, lineBottom),
+            strokeWidth = playheadHaloWidthPx,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = playheadColor,
+            start = Offset(centerX, lineTop),
+            end = Offset(centerX, lineBottom),
+            strokeWidth = playheadWidthPx,
+            cap = StrokeCap.Round,
+        )
     }
 }
