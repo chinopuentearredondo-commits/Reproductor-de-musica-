@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,10 +27,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.NavTab
 import com.example.ui.theme.SonoraMintAccent
@@ -51,9 +55,10 @@ fun SonoraBottomNavBar(
 ) {
     val items = listOf(
         NavItem(NavTab.LIBRARY, Icons.Rounded.GridView, R.string.nav_library),
-        NavItem(NavTab.CONTROL, Icons.Rounded.Equalizer, R.string.nav_studio),
+        NavItem(NavTab.EQUALIZER, Icons.Rounded.Equalizer, R.string.nav_equalizer),
         NavItem(NavTab.SEARCH, Icons.Rounded.Search, R.string.nav_search),
         NavItem(NavTab.QUEUE, Icons.Rounded.QueueMusic, R.string.nav_queue),
+        NavItem(NavTab.SETTINGS, Icons.Rounded.Settings, R.string.nav_settings),
     )
 
     Row(
@@ -61,7 +66,7 @@ fun SonoraBottomNavBar(
             .fillMaxWidth()
             .background(SonoraNavBarBg)
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -71,32 +76,34 @@ fun SonoraBottomNavBar(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 50.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onSelectTab(item.tab) }
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 3.dp)
                     .testTag("nav_tab_${item.tab.name.lowercase()}"),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (active) SonoraMintAccent.copy(alpha = 0.14f) else androidx.compose.ui.graphics.Color.Transparent)
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(if (active) SonoraMintAccent.copy(alpha = 0.16f) else Color.Transparent)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = item.icon,
                         contentDescription = stringResource(item.labelRes),
                         tint = if (active) SonoraTextPrimary else SonoraTextMuted,
-                        modifier = Modifier.size(24.dp),
+                        modifier = Modifier.size(22.dp),
                     )
                 }
                 Text(
                     text = stringResource(item.labelRes),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = if (active) SonoraTextPrimary else SonoraTextMuted,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

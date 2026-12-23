@@ -1,9 +1,11 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import com.example.data.AudioTrack
 import com.example.data.ListeningStatsSummary
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -50,13 +52,35 @@ data class SmartPlaylistSuggestion(
     val matchedTrackIds: List<String>,
 )
 
-class MusicAiRepository {
+class MusicAiRepository(
+    private val appContext: Context? = null,
+) {
+
+    private fun requireFirebaseReady() {
+        val ctx = appContext
+        if (ctx != null) {
+            val status = ensureFirebaseInitialized(ctx)
+            if (!status.isReady) {
+                throw IllegalStateException(
+                    status.detail
+                        ?: "Firebase no está inicializado en esta compilación. Actualiza o reinstala la app.",
+                )
+            }
+        } else {
+            val apps = runCatching { FirebaseApp.getInstance() }
+            if (apps.isFailure) {
+                throw IllegalStateException(
+                    "Firebase no está inicializado en este dispositivo. Cierra y vuelve a abrir la app.",
+                )
+            }
+        }
+    }
 
     private val systemPrompt = content {
         text(
             "Eres el asistente musical integrado en Music 3000, un reproductor de música para Android. " +
                 "Responde siempre en español natural, claro, breve y útil. " +
-                "Cuando el usuario pregunte sobre sus canciones, hábitos o ecualizador, da consejos prácticos.",
+                "Cuando el usuario pregunte sobre sus canciones, hábitos o ecualizador de 10 bandas (31 Hz a 16 kHz), da consejos prácticos.",
         )
     }
 
@@ -84,7 +108,7 @@ class MusicAiRepository {
             properties = mapOf(
                 "name" to Schema.string(description = "Nombre corto y atractivo para la lista de reproducción en español"),
                 "description" to Schema.string(description = "Breve descripción del ambiente musical en español"),
-                "eqTip" to Schema.string(description = "Sugerencia breve de ecualización para esta lista"),
+                "eqTip" to Schema.string(description = "Sugerencia breve de ecualización de 10 bandas para esta lista"),
                 "trackIds" to Schema.array(
                     items = Schema.string(description = "ID exacto de la canción seleccionada de la biblioteca proporcionada"),
                     description = "IDs exactos de las canciones seleccionadas",
@@ -153,6 +177,7 @@ class MusicAiRepository {
     }
 
     fun streamAssistantReply(prompt: String): Flow<String> = flow {
+        requireFirebaseReady()
         val emitted = StringBuilder()
         try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
@@ -191,6 +216,7 @@ class MusicAiRepository {
         moodRequest: String,
         availableTracks: List<AudioTrack>,
     ): SmartPlaylistSuggestion {
+        requireFirebaseReady()
         val catalogLines = availableTracks.take(80).joinToString("\n") { t ->
             "- id=\"${t.id}\" | titulo=\"${t.title}\" | artista=\"${t.artist}\" | album=\"${t.album}\" | duracion=${t.durationMs / 1000}s | formato=${t.format} | carpeta=\"${t.folderName}\" | estrellas=${t.rating}"
         }
@@ -272,7 +298,7 @@ class MusicAiRepository {
             El usuario está escuchando: "${track.title}" de "${track.artist}", álbum "${track.album}"$yr, formato ${track.format.uppercase()}, duración ${track.durationMs / 1000}s, carpeta "${track.folderName}".
             Dale una respuesta concisa en español con:
             1. Estilo o ambiente probable de la pista.
-            2. Qué ajuste de ecualizador de 5 bandas recomiendas.
+            2. Qué ajuste de ecualizador de 10 bandas (31 Hz a 16 kHz) recomiendas.
             3. Qué tipo de música similar combinaría bien en una lista.
         """.trimIndent()
     }

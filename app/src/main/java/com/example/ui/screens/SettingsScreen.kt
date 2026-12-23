@@ -26,13 +26,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
-import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -44,8 +46,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -69,9 +69,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.AnimatedThemeStyle
 import com.example.data.AppThemeStyle
 import com.example.data.AudioTrack
-import com.example.data.EqualizerState
 import com.example.data.FloatingBubbleConfig
 import com.example.data.ListeningStatsSummary
 import com.example.data.PerformanceConfig
@@ -95,23 +95,28 @@ import com.example.ui.theme.SonoraTextMuted
 import com.example.ui.theme.SonoraTextPrimary
 import com.example.ui.theme.SonoraTextSecondary
 
+/**
+ * Dedicated Settings / Ajustes hub containing everything moved out of the old Control tab:
+ * AI Assistant, Themes & Animated Backgrounds, Game Mode & Performance, Floating Bubble,
+ * Listening Statistics, Sleep Timer, and Library / Lyrics quick actions.
+ */
 @Composable
-fun ControlStudioScreen(
+fun SettingsScreen(
     stats: ListeningStatsSummary,
     allTracks: List<AudioTrack>,
     playback: PlaybackUiState,
-    equalizer: EqualizerState,
     autoFloatingBubble: Boolean,
     bubbleConfig: FloatingBubbleConfig,
     currentThemeStyle: AppThemeStyle,
+    currentAnimatedTheme: AnimatedThemeStyle,
     performanceConfig: PerformanceConfig = PerformanceConfig(),
     hasOverlayPermission: Boolean,
     onSelectThemeStyle: (AppThemeStyle) -> Unit,
     onOpenThemesSheet: () -> Unit,
     onOpenMostPlayed: () -> Unit,
-    onToggleGameMode: (Boolean) -> Unit = {},
-    onToggleAutoOptimizeOnExit: (Boolean) -> Unit = {},
-    onOpenAppBatterySettings: () -> Unit = {},
+    onToggleGameMode: (Boolean) -> Unit,
+    onToggleAutoOptimizeOnExit: (Boolean) -> Unit,
+    onOpenAppBatterySettings: () -> Unit,
     onToggleAutoBubble: (Boolean) -> Unit,
     onCustomizeBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
@@ -122,15 +127,11 @@ fun ControlStudioScreen(
     onCancelSleepTimer: () -> Unit,
     onToggleSleepFadeOut: (Boolean) -> Unit,
     onResetStats: () -> Unit,
-    onToggleEq: (Boolean) -> Unit,
-    onSetEqBand: (Short, Short) -> Unit,
-    onSetEqBassBoost: (Int) -> Unit,
-    onSetEqPreampDb: (Float) -> Unit,
-    onSetEqVirtualizer: (Int) -> Unit,
-    onSelectEqPreset: (Int) -> Unit,
-    onResetEq: () -> Unit,
     onOpenAiAssistant: () -> Unit,
-    onOpenSettings: () -> Unit = {},
+    onOpenFolders: () -> Unit,
+    onRescanLibrary: () -> Unit,
+    onOpenLyrics: () -> Unit,
+    onOpenDisplaySettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var customMinutesInput by remember { mutableStateOf("20") }
@@ -138,7 +139,7 @@ fun ControlStudioScreen(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 150.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 152.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
@@ -146,43 +147,33 @@ fun ControlStudioScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SonoraCategoryBadge(size = 44.dp, icon = Icons.Outlined.GraphicEq)
+                SonoraCategoryBadge(size = 44.dp, icon = Icons.Outlined.Settings)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Control y Estadísticas",
+                        text = "Ajustes",
                         style = MaterialTheme.typography.headlineMedium,
                         color = SonoraTextPrimary,
                     )
                     Text(
-                        text = "Audio, temas animados y ajustes",
+                        text = "Temas, rendimiento, burbuja, IA y estadísticas",
                         style = MaterialTheme.typography.bodySmall,
                         color = SonoraTextSecondary,
-                    )
-                }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier.testTag("control_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = "Configuración",
-                        tint = SonoraMintAccent,
                     )
                 }
             }
         }
 
-        // 0. ASISTENTE MUSICAL IA (GEMINI)
+        // 1. ASISTENTE MUSICAL IA (FIREBASE AI LOGIC)
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = SonoraSurfaceCard.copy(alpha = 0.94f),
-                border = BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.5f)),
+                border = BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable(onClick = onOpenAiAssistant)
-                    .testTag("control_ai_card"),
+                    .testTag("settings_ai_card"),
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -218,7 +209,7 @@ fun ControlStudioScreen(
             }
         }
 
-        // 0.5 ESTILOS Y TEMAS
+        // 2. ESTILOS, TEMAS ANIMADOS Y FONDOS
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -242,9 +233,11 @@ fun ControlStudioScreen(
                                     color = SonoraTextPrimary,
                                 )
                                 Text(
-                                    text = "Tema: ${currentThemeStyle.displayName}",
+                                    text = "${currentThemeStyle.displayName} • ${currentAnimatedTheme.displayName}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = SonoraTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -267,7 +260,7 @@ fun ControlStudioScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable { onSelectThemeStyle(style) }
-                                    .testTag("style_chip_${style.name.lowercase()}"),
+                                    .testTag("settings_style_chip_${style.name.lowercase()}"),
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -295,7 +288,7 @@ fun ControlStudioScreen(
             }
         }
 
-        // 0.75 MODO JUEGO Y RENDIMIENTO
+        // 3. MODO JUEGO Y RENDIMIENTO
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -355,13 +348,9 @@ fun ControlStudioScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
+                            Text("Modo Juego", style = MaterialTheme.typography.bodyLarge, color = SonoraTextPrimary)
                             Text(
-                                text = "Modo Juego",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = SonoraTextPrimary,
-                            )
-                            Text(
-                                text = "Reduce FPS de la burbuja, animaciones y desenfoque",
+                                "Reduce FPS de la burbuja, animaciones y desenfoque",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SonoraTextMuted,
                             )
@@ -369,7 +358,7 @@ fun ControlStudioScreen(
                         Switch(
                             checked = performanceConfig.gameModeEnabled,
                             onCheckedChange = onToggleGameMode,
-                            modifier = Modifier.testTag("game_mode_switch"),
+                            modifier = Modifier.testTag("settings_game_mode_switch"),
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = SonoraTextPrimary,
                                 checkedTrackColor = SonoraMintAccent.copy(alpha = 0.7f),
@@ -386,12 +375,12 @@ fun ControlStudioScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Optimizar automáticamente al salir",
+                                "Optimizar automáticamente al salir",
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = SonoraTextPrimary,
                             )
                             Text(
-                                text = "Pausa sondeos y libera RAM al abrir otras apps",
+                                "Pausa sondeos y libera RAM al abrir otras apps",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = SonoraTextMuted,
                             )
@@ -399,7 +388,7 @@ fun ControlStudioScreen(
                         Switch(
                             checked = performanceConfig.autoOptimizeOnExit,
                             onCheckedChange = onToggleAutoOptimizeOnExit,
-                            modifier = Modifier.testTag("auto_optimize_switch"),
+                            modifier = Modifier.testTag("settings_auto_optimize_switch"),
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = SonoraTextPrimary,
                                 checkedTrackColor = SonoraIndigoBadge.copy(alpha = 0.75f),
@@ -414,7 +403,7 @@ fun ControlStudioScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .testTag("app_battery_settings_button"),
+                            .testTag("settings_battery_button"),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, SonoraSurfacePillBorder),
                     ) {
@@ -425,16 +414,13 @@ fun ControlStudioScreen(
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Ajustes de batería (evitar cierre en juegos)",
-                            color = SonoraTextPrimary,
-                        )
+                        Text("Ajustes de batería (evitar cierre en juegos)", color = SonoraTextPrimary)
                     }
                 }
             }
         }
 
-        // 1. BURBUJA FLOTANTE SOBRE OTRAS APPS
+        // 4. BURBUJA CIRCULAR AL SALIR
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -517,7 +503,7 @@ fun ControlStudioScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .testTag("grant_overlay_permission_button"),
+                                .testTag("settings_grant_overlay_button"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SonoraIndigoBadge,
                                 contentColor = SonoraTextPrimary,
@@ -535,7 +521,7 @@ fun ControlStudioScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .testTag("launch_system_bubble_button"),
+                                .testTag("settings_launch_bubble_button"),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SonoraMintAccent,
                                 contentColor = Color(0xFF0A140F),
@@ -554,7 +540,7 @@ fun ControlStudioScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .testTag("customize_bubble_button"),
+                            .testTag("settings_customize_bubble_button"),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, SonoraMintAccent.copy(alpha = 0.6f)),
                     ) {
@@ -572,7 +558,7 @@ fun ControlStudioScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .testTag("test_in_app_bubble_button"),
+                            .testTag("settings_test_bubble_button"),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, SonoraSurfacePillBorder),
                         enabled = playback.currentTrack != null,
@@ -587,7 +573,57 @@ fun ControlStudioScreen(
             }
         }
 
-        // 2. CONTADOR DE TIEMPO ESCUCHADO
+        // 5. BIBLIOTECA, LETRAS Y VISUALIZACIÓN
+        item {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SonoraSurfaceCard.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, SonoraDivider),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Biblioteca y visualización",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SonoraTextPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    SettingsActionRow(
+                        icon = Icons.Outlined.FolderOpen,
+                        title = "Carpetas de música",
+                        subtitle = "Elegir carpetas o agregar archivos locales",
+                        onClick = onOpenFolders,
+                        testTag = "settings_folders_row",
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Refresh,
+                        title = "Volver a escanear biblioteca",
+                        subtitle = "Actualiza tus canciones recientes",
+                        onClick = onRescanLibrary,
+                        testTag = "settings_rescan_row",
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Lyrics,
+                        title = "Letra sincronizada",
+                        subtitle = "Buscar e importar archivos .lrc",
+                        onClick = onOpenLyrics,
+                        testTag = "settings_lyrics_row",
+                    )
+                    SettingsActionRow(
+                        icon = Icons.Outlined.Tune,
+                        title = "Opciones de lista y portadas",
+                        subtitle = "Estilo de miniaturas, insignias y filtros",
+                        onClick = onOpenDisplaySettings,
+                        testTag = "settings_display_row",
+                    )
+                }
+            }
+        }
+
+        // 6. TIEMPO ESCUCHADO Y ESTADÍSTICAS
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -619,7 +655,6 @@ fun ControlStudioScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Big live session counter
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = SonoraBgForestMid,
@@ -651,19 +686,19 @@ fun ControlStudioScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        StatMiniCard(
+                        SettingsStatMiniCard(
                             label = stringResource(R.string.listening_today),
                             value = formatListeningHuman(stats.todayMs),
                             accent = SonoraMintAccent,
                             modifier = Modifier.weight(1f),
                         )
-                        StatMiniCard(
+                        SettingsStatMiniCard(
                             label = stringResource(R.string.listening_week),
                             value = formatListeningHuman(stats.weekMs),
                             accent = SonoraIndigoBadge,
                             modifier = Modifier.weight(1f),
                         )
-                        StatMiniCard(
+                        SettingsStatMiniCard(
                             label = stringResource(R.string.listening_total),
                             value = formatListeningHuman(stats.totalMs),
                             accent = SonoraAmberStar,
@@ -671,7 +706,6 @@ fun ControlStudioScreen(
                         )
                     }
 
-                    // 7-day listening activity bars
                     if (stats.dailyBars.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(16.dp))
                         val maxMs = (stats.dailyBars.maxOfOrNull { it.durationMs } ?: 1L).coerceAtLeast(1L)
@@ -711,7 +745,6 @@ fun ControlStudioScreen(
                         }
                     }
 
-                    // Top played songs
                     val topTracks = allTracks
                         .filter { it.playCount > 0 || it.totalListenedMs > 0L }
                         .sortedWith(compareByDescending<AudioTrack> { it.playCount }.thenByDescending { it.totalListenedMs })
@@ -767,7 +800,7 @@ fun ControlStudioScreen(
             }
         }
 
-        // 3. TEMPORIZADOR PARA DORMIR
+        // 7. TEMPORIZADOR PARA DORMIR
         item {
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -856,7 +889,7 @@ fun ControlStudioScreen(
                                     containerColor = SonoraSurfacePill,
                                     labelColor = SonoraTextPrimary,
                                 ),
-                                modifier = Modifier.testTag("sleep_preset_${mins}m"),
+                                modifier = Modifier.testTag("settings_sleep_preset_${mins}m"),
                             )
                         }
                         item {
@@ -921,211 +954,60 @@ fun ControlStudioScreen(
                 }
             }
         }
+    }
+}
 
-        // 4. ECUALIZADOR DSP EN TIEMPO REAL
-        item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = SonoraSurfaceCard.copy(alpha = 0.94f),
-                border = BorderStroke(
-                    1.dp,
-                    if (equalizer.isEnabled) SonoraMintAccent.copy(alpha = 0.5f) else SonoraDivider,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(R.string.eq_title),
-                                style = MaterialTheme.typography.titleLarge,
-                                color = SonoraTextPrimary,
-                            )
-                            Text(
-                                text = if (equalizer.isEnabled) "DSP activo en tiempo real"
-                                else "Desactivado • pulsa para ecualizar",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (equalizer.isEnabled) SonoraMintAccent else SonoraTextSecondary,
-                            )
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = onResetEq) {
-                                Text("Plano", color = SonoraTextMuted)
-                            }
-                            Switch(
-                                checked = equalizer.isEnabled,
-                                onCheckedChange = onToggleEq,
-                                modifier = Modifier.testTag("eq_enable_switch"),
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    if (equalizer.presetNames.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(equalizer.presetNames.size) { idx ->
-                                val name = equalizer.presetNames[idx]
-                                FilterChip(
-                                    selected = equalizer.currentPresetIndex == idx,
-                                    onClick = { onSelectEqPreset(idx) },
-                                    label = { Text(name) },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = SonoraSurfacePill,
-                                        labelColor = SonoraTextPrimary,
-                                        selectedContainerColor = SonoraIndigoBadge.copy(alpha = 0.45f),
-                                        selectedLabelColor = SonoraTextPrimary,
-                                    ),
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-
-                    equalizer.bands.forEach { band ->
-                        val hzLabel = if (band.centerFreqHz >= 1000) "${band.centerFreqHz / 1000}kHz" else "${band.centerFreqHz}Hz"
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = hzLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = SonoraTextSecondary,
-                                modifier = Modifier.width(48.dp),
-                            )
-                            Slider(
-                                value = band.levelMb.toFloat(),
-                                onValueChange = { onSetEqBand(band.index, it.toInt().toShort()) },
-                                valueRange = band.minMb.toFloat()..band.maxMb.toFloat(),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = SonoraMintAccent,
-                                    activeTrackColor = SonoraMintAccent,
-                                ),
-                                modifier = Modifier.weight(1f),
-                            )
-                            val dbVal = band.levelMb / 100
-                            Text(
-                                text = if (dbVal > 0) "+${dbVal}dB" else "${dbVal}dB",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (dbVal != 0) SonoraMintAccent else SonoraTextMuted,
-                                modifier = Modifier.width(44.dp),
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Efectos extra",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = SonoraTextSecondary,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Bajos",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SonoraTextSecondary,
-                            modifier = Modifier.width(48.dp),
-                        )
-                        Slider(
-                            value = equalizer.bassBoost.toFloat(),
-                            onValueChange = { onSetEqBassBoost(it.toInt()) },
-                            valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = SonoraIndigoBadge,
-                                activeTrackColor = SonoraIndigoBadge,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${equalizer.bassBoost}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (equalizer.bassBoost > 0) SonoraIndigoBadge else SonoraTextMuted,
-                            modifier = Modifier.width(44.dp),
-                        )
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "3D",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SonoraTextSecondary,
-                            modifier = Modifier.width(48.dp),
-                        )
-                        Slider(
-                            value = equalizer.virtualizer.toFloat(),
-                            onValueChange = { onSetEqVirtualizer(it.toInt()) },
-                            valueRange = 0f..100f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = SonoraIndigoBadge,
-                                activeTrackColor = SonoraIndigoBadge,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "${equalizer.virtualizer}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (equalizer.virtualizer > 0) SonoraIndigoBadge else SonoraTextMuted,
-                            modifier = Modifier.width(44.dp),
-                        )
-                    }
-
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Preamp",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SonoraTextSecondary,
-                            modifier = Modifier.width(48.dp),
-                        )
-                        Slider(
-                            value = equalizer.preampDb,
-                            onValueChange = { onSetEqPreampDb(it) },
-                            valueRange = -6f..6f,
-                            colors = SliderDefaults.colors(
-                                thumbColor = SonoraAmberStar,
-                                activeTrackColor = SonoraAmberStar,
-                            ),
-                            modifier = Modifier.weight(1f),
-                        )
-                        val p = equalizer.preampDb.toInt()
-                        Text(
-                            text = if (p > 0) "+${p}dB" else "${p}dB",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SonoraTextMuted,
-                            modifier = Modifier.width(44.dp),
-                        )
-                    }
-                }
+@Composable
+private fun SettingsActionRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = SonoraSurfacePill,
+        border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = SonoraMintAccent, modifier = Modifier.size(22.dp))
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(text = title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = SonoraTextPrimary)
+                Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = SonoraTextSecondary)
             }
         }
     }
 }
 
 @Composable
-private fun StatMiniCard(
+private fun SettingsStatMiniCard(
     label: String,
     value: String,
     accent: Color,
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        color = SonoraSurfacePill.copy(alpha = 0.5f),
+        color = SonoraSurfacePill,
+        border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+        modifier = modifier,
     ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = SonoraTextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(text = label, style = MaterialTheme.typography.labelSmall, color = SonoraTextMuted, maxLines = 1)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = value,

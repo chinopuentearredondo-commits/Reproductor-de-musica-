@@ -22,7 +22,7 @@ enum class RepeatModeState {
 }
 
 enum class NavTab {
-    LIBRARY, CONTROL, SEARCH, QUEUE
+    LIBRARY, EQUALIZER, SEARCH, QUEUE, SETTINGS
 }
 
 enum class LibraryViewMode {
@@ -115,13 +115,43 @@ data class FloatingBubbleConfig(
     val usePipFallback: Boolean = false,
 )
 
+enum class ReverbPreset(
+    val displayName: String,
+    val roomSize: Float,
+    val damping: Float,
+    val defaultMix: Int,
+) {
+    OFF("Desactivado", roomSize = 0f, damping = 0.5f, defaultMix = 0),
+    ROOM("Habitación", roomSize = 0.34f, damping = 0.65f, defaultMix = 22),
+    HALL("Sala", roomSize = 0.62f, damping = 0.45f, defaultMix = 36),
+    STUDIO("Estudio", roomSize = 0.48f, damping = 0.56f, defaultMix = 28),
+    CATHEDRAL("Catedral", roomSize = 0.88f, damping = 0.28f, defaultMix = 50),
+}
+
+data class CustomEqPreset(
+    val name: String,
+    val bandsMb: List<Int>,
+    val preampDb: Float = 0f,
+    val bassBoost: Int = 0,
+    val trebleBoost: Int = 0,
+    val toneEnabled: Boolean = false,
+)
+
 data class EqualizerConfig(
     val enabled: Boolean = false,
-    val bandsMb: List<Int> = listOf(0, 0, 0, 0, 0),
+    val bandsMb: List<Int> = List(10) { 0 },
     val presetIndex: Int = 0,
     val bassBoost: Int = 0,
+    val trebleBoost: Int = 0,
+    val toneEnabled: Boolean = false,
+    val limiterEnabled: Boolean = true,
     val preampDb: Float = 0f,
     val virtualizer: Int = 0,
+    val reverbEnabled: Boolean = false,
+    val reverbPreset: ReverbPreset = ReverbPreset.OFF,
+    val reverbMix: Int = 0,
+    val balance: Float = 0f,
+    val monoEnabled: Boolean = false,
 )
 
 data class AudioTrack(
@@ -177,6 +207,7 @@ data class UserPreferences(
     val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.COMPACT_WAVE,
     val performanceConfig: PerformanceConfig = PerformanceConfig(),
     val eqConfig: EqualizerConfig = EqualizerConfig(),
+    val customEqPresets: List<CustomEqPreset> = emptyList(),
 )
 
 data class SleepTimerState(
@@ -222,10 +253,19 @@ data class EqualizerState(
     val isEnabled: Boolean = false,
     val bands: List<EqualizerBandUi> = emptyList(),
     val presetNames: List<String> = emptyList(),
+    val customPresets: List<CustomEqPreset> = emptyList(),
     val currentPresetIndex: Int = 0,
     val bassBoost: Int = 0,
+    val trebleBoost: Int = 0,
+    val toneEnabled: Boolean = false,
+    val limiterEnabled: Boolean = true,
     val preampDb: Float = 0f,
     val virtualizer: Int = 0,
+    val reverbEnabled: Boolean = false,
+    val reverbPreset: ReverbPreset = ReverbPreset.OFF,
+    val reverbMix: Int = 0,
+    val balance: Float = 0f,
+    val monoEnabled: Boolean = false,
 )
 
 data class PlaybackUiState(

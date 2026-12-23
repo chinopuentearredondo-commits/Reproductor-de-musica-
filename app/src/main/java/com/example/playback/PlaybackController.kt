@@ -10,8 +10,10 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.data.AudioTrack
+import com.example.data.CustomEqPreset
 import com.example.data.EqualizerConfig
 import com.example.data.EqualizerState
+import com.example.data.ReverbPreset
 import com.example.data.PlaybackUiState
 import com.example.data.PreferencesRepository
 import com.example.data.RepeatModeState
@@ -72,7 +74,7 @@ class PlaybackController(
                 isAutoOptimizeOnExit = prefs.performanceConfig.autoOptimizeOnExit
                 if (!eqLoadedOnce) {
                     eqLoadedOnce = true
-                    SonoraEqEngine.applyConfig(prefs.eqConfig)
+                    SonoraEqEngine.applyConfig(prefs.eqConfig, prefs.customEqPresets)
                 }
                 _playbackState.update { state ->
                     state.copy(sleepTimer = state.sleepTimer.copy(fadeOutEnabled = prefs.sleepFadeOut))
@@ -517,15 +519,63 @@ class PlaybackController(
     }
 
     fun setEqualizerBassBoost(percent: Int) {
-        updateEqConfig { it.copy(bassBoost = percent.coerceIn(0, 100), enabled = true) }
+        updateEqConfig { it.copy(bassBoost = percent.coerceIn(0, 100), toneEnabled = true) }
+    }
+
+    fun setEqualizerTrebleBoost(percent: Int) {
+        updateEqConfig { it.copy(trebleBoost = percent.coerceIn(0, 100), toneEnabled = true) }
+    }
+
+    fun setEqualizerToneEnabled(enabled: Boolean) {
+        updateEqConfig { it.copy(toneEnabled = enabled) }
+    }
+
+    fun setEqualizerLimiterEnabled(enabled: Boolean) {
+        updateEqConfig { it.copy(limiterEnabled = enabled) }
     }
 
     fun setEqualizerPreampDb(db: Float) {
-        updateEqConfig { it.copy(preampDb = db.coerceIn(-6f, 6f)) }
+        updateEqConfig { it.copy(preampDb = db.coerceIn(SonoraEqEngine.MIN_PREAMP_DB, SonoraEqEngine.MAX_PREAMP_DB)) }
     }
 
     fun setEqualizerVirtualizer(percent: Int) {
-        updateEqConfig { it.copy(virtualizer = percent.coerceIn(0, 100), enabled = true) }
+        updateEqConfig { it.copy(virtualizer = percent.coerceIn(0, 100)) }
+    }
+
+    fun setEqualizerReverbEnabled(enabled: Boolean) {
+        updateEqConfig { cfg ->
+            val targetPreset = if (enabled && cfg.reverbPreset == ReverbPreset.OFF) ReverbPreset.ROOM else cfg.reverbPreset
+            val targetMix = if (enabled && cfg.reverbMix == 0) targetPreset.defaultMix else cfg.reverbMix
+            cfg.copy(reverbEnabled = enabled, reverbPreset = targetPreset, reverbMix = targetMix)
+        }
+    }
+
+    fun setEqualizerReverbPreset(preset: ReverbPreset) {
+        updateEqConfig {
+            it.copy(
+                reverbPreset = preset,
+                reverbEnabled = preset != ReverbPreset.OFF,
+                reverbMix = if (preset == ReverbPreset.OFF) 0 else preset.defaultMix,
+            )
+        }
+    }
+
+    fun setEqualizerReverbMix(mix: Int) {
+        updateEqConfig {
+            val clamped = mix.coerceIn(0, 100)
+            it.copy(
+                reverbMix = clamped,
+                reverbEnabled = clamped > 0 && it.reverbPreset != ReverbPreset.OFF,
+            )
+        }
+    }
+
+    fun setEqualizerBalance(balance: Float) {
+        updateEqConfig { it.copy(balance = balance.coerceIn(-1f, 1f)) }
+    }
+
+    fun setEqualizerMono(enabled: Boolean) {
+        updateEqConfig { it.copy(monoEnabled = enabled) }
     }
 
     fun applyEqualizerPreset(presetIndex: Int) {
@@ -536,19 +586,94 @@ class PlaybackController(
                 bandsMb = preset.gainsMb,
                 presetIndex = presetIndex,
                 bassBoost = preset.bassBoost,
+                trebleBoost = preset.trebleBoost,
+                toneEnabled = preset.toneEnabled,
                 preampDb = preset.preampDb,
             )
         }
     }
 
+    fun applyCustomEqualizerPreset(customIndex: Int) {
+        val custom = SonoraEqEngine.getCustomPresets().getOrNull(customIndex) ?: return
+        updateEqConfig {
+            it.copy(
+                enabled = true,
+                bandsMb = custom.bandsMb,
+                presetIndex = -(100 + customIndex),
+                preampDb = custom.preampDb,
+                bassBoost = custom.bassBoost,
+                trebleBoost = custom.trebleBoost,
+                toneEnabled = custom.toneEnabled,
+            )
+        }
+    }
+
+    fun saveCurrentAsCustomPreset(name: String) {
+        val clean = name.trim().take(28)
+        if (clean.isEmpty()) return
+        val cfg = SonoraEqEngine.getConfig()
+        val existing = SonoraEqEngine.getCustomPresets().toMutableList()
+        val entry = CustomEqPreset(
+            name = clean,
+            bandsMb = cfg.bandsMb,
+            preampDb = cfg.preampDb,
+            bassBoost = cfg.bassBoost,
+            trebleBoost = cfg.trebleBoost,
+            toneEnabled = cfg.toneEnabled,
+        )
+        val replaceIdx = existing.indexOfFirst { it.name.equals(clean, ignoreCase = true) }
+        val finalIdx = if (replaceIdx >= 0) {
+            existing[replaceIdx] = entry
+            replaceIdx
+        } else {
+            existing.add(entry)
+            existing.lastIndex
+        }
+        val nextCfg = cfg.copy(presetIndex = -(100 + finalIdx))
+        SonoraEqEngine.applyConfig(nextCfg, existing)
+        scope.launch {
+            preferences.saveCustomEqPresets(existing)
+            preferences.saveEqConfig(nextCfg)
+        }
+    }
+
+    fun deleteCustomPreset(customIndex: Int) {
+        val existing = SonoraEqEngine.getCustomPresets().toMutableList()
+        if (customIndex !in existing.indices) return
+        existing.removeAt(customIndex)
+        val cfg = SonoraEqEngine.getConfig()
+        val nextCfg = if (cfg.presetIndex == -(100 + customIndex)) cfg.copy(presetIndex = -1) else cfg
+        SonoraEqEngine.applyConfig(nextCfg, existing)
+        scope.launch {
+            preferences.saveCustomEqPresets(existing)
+            preferences.saveEqConfig(nextCfg)
+        }
+    }
+
     fun resetEqualizer() {
-        applyEqualizerPreset(0)
-        updateEqConfig { it.copy(virtualizer = 0) }
+        updateEqConfig {
+            it.copy(
+                enabled = true,
+                bandsMb = List(SonoraEqEngine.centerFrequenciesHz.size) { 0 },
+                presetIndex = 0,
+                bassBoost = 0,
+                trebleBoost = 0,
+                toneEnabled = false,
+                limiterEnabled = true,
+                preampDb = 0f,
+                virtualizer = 0,
+                reverbEnabled = false,
+                reverbPreset = ReverbPreset.OFF,
+                reverbMix = 0,
+                balance = 0f,
+                monoEnabled = false,
+            )
+        }
     }
 
     private fun updateEqConfig(transform: (EqualizerConfig) -> EqualizerConfig) {
         val next = transform(SonoraEqEngine.getConfig())
-        SonoraEqEngine.applyConfig(next)
+        SonoraEqEngine.applyConfig(next, SonoraEqEngine.getCustomPresets())
         scope.launch { preferences.saveEqConfig(next) }
     }
 

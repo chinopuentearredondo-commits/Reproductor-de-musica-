@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -40,18 +41,31 @@ class MusicAiViewModel(
     private val _playlistState = MutableStateFlow<AiPlaylistUiState>(AiPlaylistUiState.Idle)
     val playlistState: StateFlow<AiPlaylistUiState> = _playlistState.asStateFlow()
 
+    private var lastTextPrompt: String? = null
+    private var lastPlaylistArgs: Pair<String, List<AudioTrack>>? = null
+
     fun askAssistant(prompt: String) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
+        lastTextPrompt = clean
         runStreamingPrompt(clean)
     }
 
     fun analyzeListeningStats(stats: ListeningStatsSummary, tracks: List<AudioTrack>) {
-        runStreamingPrompt(aiRepository.buildListeningInsightPrompt(stats, tracks))
+        val prompt = aiRepository.buildListeningInsightPrompt(stats, tracks)
+        lastTextPrompt = prompt
+        runStreamingPrompt(prompt)
     }
 
     fun analyzeCurrentTrack(track: AudioTrack) {
-        runStreamingPrompt(aiRepository.buildTrackInsightPrompt(track))
+        val prompt = aiRepository.buildTrackInsightPrompt(track)
+        lastTextPrompt = prompt
+        runStreamingPrompt(prompt)
+    }
+
+    fun retryLastAssistantPrompt() {
+        val prompt = lastTextPrompt ?: return
+        runStreamingPrompt(prompt)
     }
 
     private fun runStreamingPrompt(prompt: String) {
@@ -70,14 +84,12 @@ class MusicAiViewModel(
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI streaming timed out", e)
-                _assistantState.value = AiTextUiState.Error("La solicitud tardó demasiado. Inténtalo de nuevo.")
+                _assistantState.value = AiTextUiState.Error("La solicitud tardó demasiado. Verifica tu conexión e inténtalo de nuevo.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "AI streaming failed", e)
-                _assistantState.value = AiTextUiState.Error(
-                    e.localizedMessage ?: "No se pudo conectar con Gemini.",
-                )
+                _assistantState.value = AiTextUiState.Error(formatAiError(e))
             }
         }
     }
@@ -91,6 +103,7 @@ class MusicAiViewModel(
             )
             return
         }
+        lastPlaylistArgs = clean to availableTracks
         viewModelScope.launch {
             _playlistState.value = AiPlaylistUiState.Loading
             try {
@@ -103,21 +116,45 @@ class MusicAiViewModel(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Smart playlist generation failed", e)
-                _playlistState.value = AiPlaylistUiState.Error(
-                    e.localizedMessage ?: "Error al generar la lista inteligente.",
-                )
+                _playlistState.value = AiPlaylistUiState.Error(formatAiError(e))
             }
         }
+    }
+
+    fun retryLastPlaylist() {
+        val args = lastPlaylistArgs ?: return
+        generateSmartPlaylist(args.first, args.second)
     }
 
     fun clearPlaylistResult() {
         _playlistState.value = AiPlaylistUiState.Idle
     }
 
-    class Factory : ViewModelProvider.Factory {
+    private fun formatAiError(e: Exception): String {
+        val raw = e.localizedMessage.orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            "default firebaseapp is not initialized" in lower ->
+                "Firebase no pudo inicializarse en esta instalación. Asegúrate de tener la versión más reciente con google-services.json incluido."
+            "app check" in lower || "403" in lower ->
+                "Verificación de seguridad (App Check) rechazada. Revisa tu conexión o actualiza la app."
+            "network" in lower || "unable to resolve host" in lower || "unknownhost" in lower ->
+                "Sin conexión a internet. Conéctate a Wi-Fi o datos móviles e inténtalo de nuevo."
+            "429" in lower || "quota" in lower || "resource exhausted" in lower ->
+                "Límite temporal alcanzado. Espera unos segundos y pulsa Reintentar."
+            raw.isNotBlank() -> raw
+            else -> "No se pudo conectar con el Asistente IA."
+        }
+    }
+
+    class Factory(
+        private val appContext: Context? = null,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return MusicAiViewModel() as T
+            return MusicAiViewModel(
+                aiRepository = MusicAiRepository(appContext?.applicationContext ?: appContext),
+            ) as T
         }
     }
 }

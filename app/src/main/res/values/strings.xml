@@ -1,9 +1,10 @@
 <resources>
     <string name="app_name">Music 3000</string>
     <string name="nav_library">Biblioteca</string>
-    <string name="nav_studio">Control</string>
+    <string name="nav_equalizer">Ecualizador</string>
     <string name="nav_search">Buscar</string>
     <string name="nav_queue">Cola</string>
+    <string name="nav_settings">Ajustes</string>
     <string name="all_songs_title">Todas las canciones</string>
     <string name="library_back_chip">Biblioteca</string>
     <string name="action_select">Seleccionar</string>

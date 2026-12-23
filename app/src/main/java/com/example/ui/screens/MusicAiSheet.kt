@@ -81,6 +81,8 @@ fun MusicAiBottomSheet(
     onAnalyzeCurrentTrack: () -> Unit,
     onGeneratePlaylist: (String) -> Unit,
     onSaveSmartPlaylist: (SmartPlaylistSuggestion) -> Unit,
+    onRetryAssistant: () -> Unit = {},
+    onRetryPlaylist: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -221,12 +223,19 @@ fun MusicAiBottomSheet(
                             }
                         }
                         is AiPlaylistUiState.Error -> {
-                            Text(
-                                text = playlistState.message,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = SonoraCoralAlert,
-                                modifier = Modifier.padding(top = 4.dp),
-                            )
+                            Column(modifier = Modifier.padding(top = 4.dp)) {
+                                Text(
+                                    text = playlistState.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SonoraCoralAlert,
+                                )
+                                androidx.compose.material3.TextButton(
+                                    onClick = onRetryPlaylist,
+                                    modifier = Modifier.testTag("ai_playlist_retry"),
+                                ) {
+                                    Text("Reintentar", color = SonoraMintAccent)
+                                }
+                            }
                         }
                         is AiPlaylistUiState.Success -> {
                             val s = playlistState.suggestion
@@ -422,12 +431,19 @@ fun MusicAiBottomSheet(
                         border = BorderStroke(1.dp, SonoraCoralAlert.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = assistantState.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = SonoraCoralAlert,
-                            modifier = Modifier.padding(14.dp),
-                        )
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = assistantState.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraCoralAlert,
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = onRetryAssistant,
+                                modifier = Modifier.testTag("ai_assistant_retry"),
+                            ) {
+                                Text("Reintentar", color = SonoraMintAccent)
+                            }
+                        }
                     }
                 }
             }

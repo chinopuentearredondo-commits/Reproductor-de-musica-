@@ -12,6 +12,8 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.sonoraDataStore: DataStore<Preferences> by preferencesDataStore(name = "sonora_prefs")
 
@@ -53,13 +55,22 @@ class PreferencesRepository(private val context: Context) {
         val GAME_MODE_ENABLED = booleanPreferencesKey("game_mode_enabled")
         val AUTO_OPTIMIZE_ON_EXIT = booleanPreferencesKey("auto_optimize_on_exit")
 
-        // Real-time DSP Equalizer keys
+        // Real-time 10-band DSP Equalizer keys
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_BANDS_MB = stringPreferencesKey("eq_bands_mb")
         val EQ_PRESET_INDEX = intPreferencesKey("eq_preset_index")
         val EQ_BASS_BOOST = intPreferencesKey("eq_bass_boost")
+        val EQ_TREBLE_BOOST = intPreferencesKey("eq_treble_boost")
+        val EQ_TONE_ENABLED = booleanPreferencesKey("eq_tone_enabled")
+        val EQ_LIMITER_ENABLED = booleanPreferencesKey("eq_limiter_enabled")
         val EQ_PREAMP_DB = floatPreferencesKey("eq_preamp_db")
         val EQ_VIRTUALIZER = intPreferencesKey("eq_virtualizer")
+        val EQ_REVERB_ENABLED = booleanPreferencesKey("eq_reverb_enabled")
+        val EQ_REVERB_PRESET = stringPreferencesKey("eq_reverb_preset")
+        val EQ_REVERB_MIX = intPreferencesKey("eq_reverb_mix")
+        val EQ_BALANCE = floatPreferencesKey("eq_balance")
+        val EQ_MONO_ENABLED = booleanPreferencesKey("eq_mono_enabled")
+        val EQ_CUSTOM_PRESETS = stringPreferencesKey("eq_custom_presets")
     }
 
     val userPreferences: Flow<UserPreferences> = context.sonoraDataStore.data.map { prefs ->
@@ -91,11 +102,21 @@ class PreferencesRepository(private val context: Context) {
             NowPlayingStyle.entries.firstOrNull { it.name == name }
         } ?: NowPlayingStyle.COMPACT_WAVE
 
-        val bandsMb = prefs[Keys.EQ_BANDS_MB]
+        val rawBands = prefs[Keys.EQ_BANDS_MB]
             ?.split(",")
             ?.mapNotNull { it.trim().toIntOrNull() }
-            ?.takeIf { it.size == 5 }
-            ?: listOf(0, 0, 0, 0, 0)
+            ?: emptyList()
+        val bandsMb = when (rawBands.size) {
+            10 -> rawBands.map { it.coerceIn(-1500, 1500) }
+            5 -> migrate5To10Bands(rawBands)
+            else -> List(10) { 0 }
+        }
+
+        val reverbPreset = prefs[Keys.EQ_REVERB_PRESET]?.let { name ->
+            ReverbPreset.entries.firstOrNull { it.name == name }
+        } ?: ReverbPreset.OFF
+
+        val customPresets = parseCustomEqPresets(prefs[Keys.EQ_CUSTOM_PRESETS])
 
         UserPreferences(
             displayOptions = ListDisplayOptions(
@@ -138,9 +159,18 @@ class PreferencesRepository(private val context: Context) {
                 bandsMb = bandsMb,
                 presetIndex = prefs[Keys.EQ_PRESET_INDEX] ?: 0,
                 bassBoost = (prefs[Keys.EQ_BASS_BOOST] ?: 0).coerceIn(0, 100),
-                preampDb = (prefs[Keys.EQ_PREAMP_DB] ?: 0f).coerceIn(-6f, 6f),
+                trebleBoost = (prefs[Keys.EQ_TREBLE_BOOST] ?: 0).coerceIn(0, 100),
+                toneEnabled = prefs[Keys.EQ_TONE_ENABLED] ?: false,
+                limiterEnabled = prefs[Keys.EQ_LIMITER_ENABLED] ?: true,
+                preampDb = (prefs[Keys.EQ_PREAMP_DB] ?: 0f).coerceIn(-12f, 12f),
                 virtualizer = (prefs[Keys.EQ_VIRTUALIZER] ?: 0).coerceIn(0, 100),
+                reverbEnabled = prefs[Keys.EQ_REVERB_ENABLED] ?: false,
+                reverbPreset = reverbPreset,
+                reverbMix = (prefs[Keys.EQ_REVERB_MIX] ?: 0).coerceIn(0, 100),
+                balance = (prefs[Keys.EQ_BALANCE] ?: 0f).coerceIn(-1f, 1f),
+                monoEnabled = prefs[Keys.EQ_MONO_ENABLED] ?: false,
             ),
+            customEqPresets = customPresets,
         )
     }
 
@@ -238,8 +268,87 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.EQ_BANDS_MB] = config.bandsMb.joinToString(",")
             prefs[Keys.EQ_PRESET_INDEX] = config.presetIndex
             prefs[Keys.EQ_BASS_BOOST] = config.bassBoost.coerceIn(0, 100)
-            prefs[Keys.EQ_PREAMP_DB] = config.preampDb.coerceIn(-6f, 6f)
+            prefs[Keys.EQ_TREBLE_BOOST] = config.trebleBoost.coerceIn(0, 100)
+            prefs[Keys.EQ_TONE_ENABLED] = config.toneEnabled
+            prefs[Keys.EQ_LIMITER_ENABLED] = config.limiterEnabled
+            prefs[Keys.EQ_PREAMP_DB] = config.preampDb.coerceIn(-12f, 12f)
             prefs[Keys.EQ_VIRTUALIZER] = config.virtualizer.coerceIn(0, 100)
+            prefs[Keys.EQ_REVERB_ENABLED] = config.reverbEnabled
+            prefs[Keys.EQ_REVERB_PRESET] = config.reverbPreset.name
+            prefs[Keys.EQ_REVERB_MIX] = config.reverbMix.coerceIn(0, 100)
+            prefs[Keys.EQ_BALANCE] = config.balance.coerceIn(-1f, 1f)
+            prefs[Keys.EQ_MONO_ENABLED] = config.monoEnabled
         }
+    }
+
+    suspend fun saveCustomEqPresets(presets: List<CustomEqPreset>) {
+        val encoded = serializeCustomEqPresets(presets)
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.EQ_CUSTOM_PRESETS] = encoded
+        }
+    }
+
+    private fun migrate5To10Bands(old5: List<Int>): List<Int> {
+        val b0 = old5[0]; val b1 = old5[1]; val b2 = old5[2]; val b3 = old5[3]; val b4 = old5[4]
+        return listOf(
+            b0,
+            b0,
+            (b0 + b1) / 2,
+            b1,
+            (b1 + b2) / 2,
+            b2,
+            (b2 + b3) / 2,
+            b3,
+            (b3 + b4) / 2,
+            b4,
+        ).map { it.coerceIn(-1500, 1500) }
+    }
+
+    private fun parseCustomEqPresets(raw: String?): List<CustomEqPreset> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name").trim()
+                    if (name.isEmpty()) continue
+                    val bArr = obj.optJSONArray("bands") ?: continue
+                    val bands = buildList {
+                        for (j in 0 until bArr.length()) {
+                            add(bArr.optInt(j, 0).coerceIn(-1500, 1500))
+                        }
+                    }.let { if (it.size == 10) it else List(10) { 0 } }
+                    add(
+                        CustomEqPreset(
+                            name = name,
+                            bandsMb = bands,
+                            preampDb = obj.optDouble("preamp", 0.0).toFloat().coerceIn(-12f, 12f),
+                            bassBoost = obj.optInt("bass", 0).coerceIn(0, 100),
+                            trebleBoost = obj.optInt("treble", 0).coerceIn(0, 100),
+                            toneEnabled = obj.optBoolean("tone", false),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeCustomEqPresets(presets: List<CustomEqPreset>): String {
+        val arr = JSONArray()
+        presets.forEach { p ->
+            val obj = JSONObject()
+            obj.put("name", p.name)
+            val bArr = JSONArray()
+            p.bandsMb.take(10).forEach { bArr.put(it) }
+            while (bArr.length() < 10) bArr.put(0)
+            obj.put("bands", bArr)
+            obj.put("preamp", p.preampDb.toDouble())
+            obj.put("bass", p.bassBoost)
+            obj.put("treble", p.trebleBoost)
+            obj.put("tone", p.toneEnabled)
+            arr.put(obj)
+        }
+        return arr.toString()
     }
 }

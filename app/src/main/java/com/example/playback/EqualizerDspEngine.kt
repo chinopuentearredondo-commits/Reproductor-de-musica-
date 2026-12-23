@@ -5,9 +5,11 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.example.data.CustomEqPreset
 import com.example.data.EqualizerBandUi
 import com.example.data.EqualizerConfig
 import com.example.data.EqualizerState
+import com.example.data.ReverbPreset
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,37 +25,48 @@ data class EqPreset(
     val name: String,
     val gainsMb: List<Int>,
     val bassBoost: Int = 0,
+    val trebleBoost: Int = 0,
+    val toneEnabled: Boolean = false,
     val preampDb: Float = 0f,
 )
 
 /**
- * Ultra-light real-time 5-band biquad EQ engine wired directly into ExoPlayer's AudioSink.
- * Uses flat FloatArrays, fast polynomial soft-limiting (no per-sample tanh), and instant
- * zero-copy bypass whenever EQ is disabled or completely flat — ideal for low-end devices
- * and heavy gaming sessions.
+ * High-precision, ultra-light real-time 10-band biquad EQ engine wired directly into ExoPlayer's
+ * AudioSink. Includes Tone shelves (Graves / Agudos), toggleable soft-limiter, lightweight
+ * pre-allocated stereo comb reverb (zero allocation, bypassed when off), L/R balance, mono mix,
+ * and stereo virtualizer.
  */
 object SonoraEqEngine {
-    val centerFrequenciesHz = listOf(60, 230, 910, 3600, 14000)
-    const val MIN_MB: Short = -1200
-    const val MAX_MB: Short = 1200
+    val centerFrequenciesHz = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+    val bandShortLabels = listOf("31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K")
+
+    const val MIN_MB: Short = -1500
+    const val MAX_MB: Short = 1500
+    const val MIN_PREAMP_DB: Float = -12f
+    const val MAX_PREAMP_DB: Float = 12f
 
     val presets: List<EqPreset> = listOf(
-        EqPreset("Plano", listOf(0, 0, 0, 0, 0), bassBoost = 0, preampDb = 0f),
-        EqPreset("Bajos", listOf(700, 450, 0, -100, 100), bassBoost = 45, preampDb = -2f),
-        EqPreset("Vocal", listOf(-250, 0, 450, 350, 100), bassBoost = 0, preampDb = -1f),
-        EqPreset("Rock", listOf(450, 200, -150, 350, 500), bassBoost = 20, preampDb = -2f),
-        EqPreset("Pop", listOf(200, 150, 250, 300, 200), bassBoost = 15, preampDb = -1f),
-        EqPreset("Electrónica", listOf(650, 350, -150, 250, 550), bassBoost = 40, preampDb = -2.5f),
-        EqPreset("Hip-Hop", listOf(750, 450, -50, 150, 300), bassBoost = 50, preampDb = -2.5f),
-        EqPreset("Jazz", listOf(250, 100, 200, 150, 300), bassBoost = 10, preampDb = -1f),
-        EqPreset("Clásica", listOf(300, 150, -100, 200, 350), bassBoost = 0, preampDb = -1f),
-        EqPreset("Acústica", listOf(350, 250, 100, 250, 200), bassBoost = 10, preampDb = -1f),
+        EqPreset("Plano", listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), bassBoost = 0, trebleBoost = 0, preampDb = 0f),
+        EqPreset("Graves", listOf(750, 680, 520, 260, 40, -100, -100, 0, 120, 180), bassBoost = 45, trebleBoost = 10, toneEnabled = true, preampDb = -2.5f),
+        EqPreset("Vocal", listOf(-300, -250, -100, 150, 420, 520, 440, 260, 60, -80), bassBoost = 0, trebleBoost = 15, toneEnabled = true, preampDb = -1.5f),
+        EqPreset("Rock", listOf(480, 420, 260, 80, -160, -80, 180, 380, 480, 420), bassBoost = 25, trebleBoost = 25, toneEnabled = true, preampDb = -2.0f),
+        EqPreset("Pop", listOf(-120, 160, 340, 380, 240, 40, -60, 120, 280, 320), bassBoost = 20, trebleBoost = 20, toneEnabled = true, preampDb = -1.5f),
+        EqPreset("Electrónica", listOf(620, 560, 320, 60, -180, -40, 220, 460, 580, 520), bassBoost = 50, trebleBoost = 35, toneEnabled = true, preampDb = -3.0f),
+        EqPreset("Hip-Hop", listOf(720, 660, 420, 160, -60, -100, 80, 200, 320, 360), bassBoost = 55, trebleBoost = 15, toneEnabled = true, preampDb = -3.0f),
+        EqPreset("Jazz", listOf(300, 240, 120, 180, -120, -100, 60, 180, 300, 360), bassBoost = 15, trebleBoost = 18, toneEnabled = false, preampDb = -1.0f),
+        EqPreset("Clásica", listOf(360, 280, 180, 80, -80, -80, 100, 260, 360, 420), bassBoost = 0, trebleBoost = 20, toneEnabled = false, preampDb = -1.0f),
+        EqPreset("Acústica", listOf(320, 260, 180, 80, 120, 220, 300, 260, 180, 120), bassBoost = 15, trebleBoost = 15, toneEnabled = false, preampDb = -1.0f),
+        EqPreset("Club", listOf(560, 520, 300, 120, 60, 180, 260, 340, 420, 380), bassBoost = 40, trebleBoost = 25, toneEnabled = true, preampDb = -2.5f),
+        EqPreset("Altavoces", listOf(-250, 120, 380, 260, 40, 120, 320, 460, 340, 160), bassBoost = 18, trebleBoost = 28, toneEnabled = true, preampDb = -1.5f),
     )
 
     @Volatile
     private var currentConfig: EqualizerConfig = EqualizerConfig()
 
-    private val _state = MutableStateFlow(buildUiState(currentConfig))
+    @Volatile
+    private var currentCustomPresets: List<CustomEqPreset> = emptyList()
+
+    private val _state = MutableStateFlow(buildUiState(currentConfig, currentCustomPresets))
     val state: StateFlow<EqualizerState> = _state.asStateFlow()
 
     @Volatile
@@ -62,7 +75,9 @@ object SonoraEqEngine {
 
     fun getConfig(): EqualizerConfig = currentConfig
 
-    fun applyConfig(config: EqualizerConfig) {
+    fun getCustomPresets(): List<CustomEqPreset> = currentCustomPresets
+
+    fun applyConfig(config: EqualizerConfig, customPresets: List<CustomEqPreset> = currentCustomPresets) {
         val sanitized = config.copy(
             bandsMb = if (config.bandsMb.size == centerFrequenciesHz.size) {
                 config.bandsMb.map { it.coerceIn(MIN_MB.toInt(), MAX_MB.toInt()) }
@@ -70,15 +85,27 @@ object SonoraEqEngine {
                 List(centerFrequenciesHz.size) { 0 }
             },
             bassBoost = config.bassBoost.coerceIn(0, 100),
-            preampDb = config.preampDb.coerceIn(-6f, 6f),
+            trebleBoost = config.trebleBoost.coerceIn(0, 100),
+            preampDb = config.preampDb.coerceIn(MIN_PREAMP_DB, MAX_PREAMP_DB),
             virtualizer = config.virtualizer.coerceIn(0, 100),
+            reverbMix = config.reverbMix.coerceIn(0, 100),
+            balance = config.balance.coerceIn(-1f, 1f),
         )
         currentConfig = sanitized
+        currentCustomPresets = customPresets
         version++
-        _state.value = buildUiState(sanitized)
+        _state.value = buildUiState(sanitized, customPresets)
     }
 
-    private fun buildUiState(config: EqualizerConfig): EqualizerState {
+    fun applyCustomPresets(customPresets: List<CustomEqPreset>) {
+        currentCustomPresets = customPresets
+        _state.value = buildUiState(currentConfig, customPresets)
+    }
+
+    private fun buildUiState(
+        config: EqualizerConfig,
+        customPresets: List<CustomEqPreset>,
+    ): EqualizerState {
         val bands = centerFrequenciesHz.mapIndexed { idx, hz ->
             EqualizerBandUi(
                 index = idx.toShort(),
@@ -93,22 +120,29 @@ object SonoraEqEngine {
             isEnabled = config.enabled,
             bands = bands,
             presetNames = presets.map { it.name },
+            customPresets = customPresets,
             currentPresetIndex = config.presetIndex,
             bassBoost = config.bassBoost,
+            trebleBoost = config.trebleBoost,
+            toneEnabled = config.toneEnabled,
+            limiterEnabled = config.limiterEnabled,
             preampDb = config.preampDb,
             virtualizer = config.virtualizer,
+            reverbEnabled = config.reverbEnabled,
+            reverbPreset = config.reverbPreset,
+            reverbMix = config.reverbMix,
+            balance = config.balance,
+            monoEnabled = config.monoEnabled,
         )
     }
 }
 
-private class FlatBiquadBank(private val filterCount: Int = 6) {
-    // Coeffs packed as [b0, b1, b2, a1, a2] per filter (zero object allocations in hot loop)
+private class FlatBiquadBank(private val filterCount: Int = 12) {
     val c = FloatArray(filterCount * 5)
     val active = BooleanArray(filterCount)
     var activeCount: Int = 0
         private set
 
-    // Delay lines packed as filterIdx * channelCount + ch
     var z1 = FloatArray(filterCount * 2)
     var z2 = FloatArray(filterCount * 2)
     var channelCount = 2
@@ -149,7 +183,7 @@ private class FlatBiquadBank(private val filterCount: Int = 6) {
         val w0 = 2.0 * PI * safeFreq / sampleRate
         val cosW0 = cos(w0)
         val sinW0 = sin(w0)
-        val alpha = sinW0 * 0.7071067811865476 // sqrt(2)/2
+        val alpha = sinW0 * 0.7071067811865476
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
         writeCoeffs(
             idx,
@@ -182,7 +216,7 @@ private class FlatBiquadBank(private val filterCount: Int = 6) {
         )
     }
 
-    fun setPeaking(idx: Int, sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 1.15) {
+    fun setPeaking(idx: Int, sampleRate: Double, freqHz: Double, gainDb: Double, q: Double = 1.41) {
         if (abs(gainDb) < 0.05) { setIdentity(idx); return }
         val safeFreq = freqHz.coerceIn(20.0, sampleRate * 0.45)
         val a = 10.0.pow(gainDb / 40.0)
@@ -207,6 +241,69 @@ private class FlatBiquadBank(private val filterCount: Int = 6) {
     }
 }
 
+/**
+ * Lightweight pre-allocated stereo comb reverb (two damped combs per channel).
+ * Zero heap allocations in the audio loop and skipped completely when bypassed.
+ */
+private class LightweightStereoReverb {
+    private var bufL1 = FloatArray(1)
+    private var bufL2 = FloatArray(1)
+    private var bufR1 = FloatArray(1)
+    private var bufR2 = FloatArray(1)
+    private var iL1 = 0; private var iL2 = 0
+    private var iR1 = 0; private var iR2 = 0
+    private var fL1 = 0f; private var fL2 = 0f
+    private var fR1 = 0f; private var fR2 = 0f
+    private var lastSampleRate = 0
+
+    fun ensureSampleRate(sampleRate: Int) {
+        if (sampleRate == lastSampleRate && bufL1.size > 1) return
+        lastSampleRate = sampleRate
+        val scale = sampleRate.toFloat() / 44100f
+        bufL1 = FloatArray((1116 * scale).toInt().coerceAtLeast(16))
+        bufL2 = FloatArray((1422 * scale).toInt().coerceAtLeast(16))
+        bufR1 = FloatArray((1139 * scale).toInt().coerceAtLeast(16))
+        bufR2 = FloatArray((1445 * scale).toInt().coerceAtLeast(16))
+        clear()
+    }
+
+    fun clear() {
+        bufL1.fill(0f); bufL2.fill(0f)
+        bufR1.fill(0f); bufR2.fill(0f)
+        iL1 = 0; iL2 = 0; iR1 = 0; iR2 = 0
+        fL1 = 0f; fL2 = 0f; fR1 = 0f; fR2 = 0f
+    }
+
+    fun processFrame(inL: Float, inR: Float, feedback: Float, damp: Float, wet: Float, dry: Float, out: FloatArray) {
+        val invDamp = 1f - damp
+
+        val dL1 = bufL1[iL1]
+        fL1 = dL1 * invDamp + fL1 * damp
+        bufL1[iL1] = inL + fL1 * feedback
+        iL1++; if (iL1 >= bufL1.size) iL1 = 0
+
+        val dL2 = bufL2[iL2]
+        fL2 = dL2 * invDamp + fL2 * damp
+        bufL2[iL2] = inL + fL2 * feedback
+        iL2++; if (iL2 >= bufL2.size) iL2 = 0
+
+        val dR1 = bufR1[iR1]
+        fR1 = dR1 * invDamp + fR1 * damp
+        bufR1[iR1] = inR + fR1 * feedback
+        iR1++; if (iR1 >= bufR1.size) iR1 = 0
+
+        val dR2 = bufR2[iR2]
+        fR2 = dR2 * invDamp + fR2 * damp
+        bufR2[iR2] = inR + fR2 * feedback
+        iR2++; if (iR2 >= bufR2.size) iR2 = 0
+
+        val wetL = 0.5f * (dL1 + dL2)
+        val wetR = 0.5f * (dR1 + dR2)
+        out[0] = inL * dry + wetL * wet
+        out[1] = inR * dry + wetR * wet
+    }
+}
+
 @OptIn(UnstableApi::class)
 class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
 
@@ -214,7 +311,20 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var shouldProcess = false
     private var preampLinear = 1f
     private var virtualizerMix = 0f
-    private val bank = FlatBiquadBank(6)
+    private var balanceGainL = 1f
+    private var balanceGainR = 1f
+    private var monoEnabled = false
+    private var limiterEnabled = true
+    private var reverbActive = false
+    private var reverbFeedback = 0.5f
+    private var reverbDamp = 0.5f
+    private var reverbWet = 0f
+    private var reverbDry = 1f
+
+    // 10 EQ bands (0..9) + Bass shelf (10) + Treble shelf (11)
+    private val bank = FlatBiquadBank(FILTER_COUNT)
+    private val reverb = LightweightStereoReverb()
+    private val reverbFrameOut = FloatArray(2)
     private var analyzeScratch = ShortArray(2048)
 
     override fun onConfigure(
@@ -224,17 +334,20 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
             return AudioProcessor.AudioFormat.NOT_SET
         }
         bank.ensureChannels(inputAudioFormat.channelCount)
+        reverb.ensureSampleRate(inputAudioFormat.sampleRate.coerceAtLeast(8000))
         lastVersion = -1
         return inputAudioFormat
     }
 
     override fun onFlush() {
         bank.clearState()
+        reverb.clear()
         AudioReactiveEngine.reset()
     }
 
     override fun onReset() {
         bank.clearState()
+        reverb.clear()
         lastVersion = -1
         AudioReactiveEngine.reset()
     }
@@ -273,24 +386,56 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         lastVersion = currentVer
         val cfg = SonoraEqEngine.getConfig()
         preampLinear = 10.0.pow(cfg.preampDb.toDouble() / 20.0).toFloat()
-        virtualizerMix = ((cfg.virtualizer / 100f) * 0.45f)
+        virtualizerMix = (cfg.virtualizer / 100f) * 0.55f
+        monoEnabled = cfg.monoEnabled
+        limiterEnabled = cfg.limiterEnabled
 
-        val bands = cfg.bandsMb
+        val bal = cfg.balance.coerceIn(-1f, 1f)
+        balanceGainL = if (bal > 0f) (1f - bal) else 1f
+        balanceGainR = if (bal < 0f) (1f + bal) else 1f
+
         val freqs = SonoraEqEngine.centerFrequenciesHz
-        val bassDb = (cfg.bassBoost / 100.0) * 9.0
+        val bands = cfg.bandsMb
+        if (cfg.enabled) {
+            bank.setLowShelf(0, sampleRate, freqs[0].toDouble(), bands.getOrElse(0) { 0 } / 100.0)
+            for (i in 1..8) {
+                bank.setPeaking(i, sampleRate, freqs[i].toDouble(), bands.getOrElse(i) { 0 } / 100.0, q = 1.41)
+            }
+            bank.setHighShelf(9, sampleRate, freqs[9].toDouble(), bands.getOrElse(9) { 0 } / 100.0)
+        } else {
+            for (i in 0..9) {
+                bank.setPeaking(i, sampleRate, freqs[i].toDouble(), 0.0)
+            }
+        }
 
-        bank.setLowShelf(0, sampleRate, 85.0, bassDb)
-        bank.setLowShelf(1, sampleRate, freqs[0].toDouble(), bands.getOrElse(0) { 0 } / 100.0)
-        bank.setPeaking(2, sampleRate, freqs[1].toDouble(), bands.getOrElse(1) { 0 } / 100.0)
-        bank.setPeaking(3, sampleRate, freqs[2].toDouble(), bands.getOrElse(2) { 0 } / 100.0)
-        bank.setPeaking(4, sampleRate, freqs[3].toDouble(), bands.getOrElse(3) { 0 } / 100.0)
-        bank.setHighShelf(5, sampleRate, freqs[4].toDouble(), bands.getOrElse(4) { 0 } / 100.0)
+        if (cfg.toneEnabled) {
+            val bassDb = (cfg.bassBoost / 100.0) * 11.0
+            val trebleDb = (cfg.trebleBoost / 100.0) * 10.0
+            bank.setLowShelf(10, sampleRate, 95.0, bassDb)
+            bank.setHighShelf(11, sampleRate, 6500.0, trebleDb)
+        } else {
+            bank.setLowShelf(10, sampleRate, 95.0, 0.0)
+            bank.setHighShelf(11, sampleRate, 6500.0, 0.0)
+        }
         bank.recomputeActiveCount()
 
+        val preset = cfg.reverbPreset
+        reverbActive = cfg.reverbEnabled && preset != ReverbPreset.OFF && cfg.reverbMix > 0
+        if (reverbActive) {
+            reverbFeedback = 0.25f + preset.roomSize * 0.58f
+            reverbDamp = preset.damping.coerceIn(0.15f, 0.85f)
+            val m = (cfg.reverbMix / 100f).coerceIn(0f, 1f)
+            reverbWet = m * 0.55f
+            reverbDry = 1f - m * 0.30f
+        } else {
+            reverbWet = 0f
+            reverbDry = 1f
+        }
+
         val hasGainChange = abs(preampLinear - 1f) > 0.005f
+        val hasBalance = abs(bal) > 0.01f
         val hasVirt = virtualizerMix > 0.001f
-        // Zero-copy fast bypass when disabled OR completely flat (saves massive CPU during games)
-        shouldProcess = cfg.enabled && (bank.activeCount > 0 || hasGainChange || hasVirt)
+        shouldProcess = bank.activeCount > 0 || hasGainChange || hasVirt || hasBalance || monoEnabled || reverbActive
     }
 
     override fun queueInput(inputBuffer: ByteBuffer) {
@@ -302,7 +447,6 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
         refreshCoeffsIfNeeded(sampleRate)
 
-        // Feed real-time bass/volume/silence reactivity engine BEFORE consuming inputBuffer
         feedReactiveAnalyzer(inputBuffer, channels, sampleRateInt)
 
         val outputBuffer = replaceOutputBuffer(remaining)
@@ -319,58 +463,84 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         val z2 = bank.z2
         val preampScale = preampLinear * INV_SHORT_MAX
         val virt = virtualizerMix
+        val gL = balanceGainL
+        val gR = balanceGainR
+        val mono = monoEnabled
+        val limit = limiterEnabled
+        val doReverb = reverbActive
+        val fb = reverbFeedback
+        val damp = reverbDamp
+        val wet = reverbWet
+        val dry = reverbDry
 
         if (channels == 2) {
             for (f in 0 until frameCount) {
                 var l = inputBuffer.short * preampScale
                 var r = inputBuffer.short * preampScale
 
-                for (i in 0 until 6) {
-                    if (!active[i]) continue
-                    val co = i * 5
-                    val b0 = coeffs[co]
-                    val b1 = coeffs[co + 1]
-                    val b2 = coeffs[co + 2]
-                    val a1 = coeffs[co + 3]
-                    val a2 = coeffs[co + 4]
+                if (bank.activeCount > 0) {
+                    for (i in 0 until FILTER_COUNT) {
+                        if (!active[i]) continue
+                        val co = i * 5
+                        val b0 = coeffs[co]
+                        val b1 = coeffs[co + 1]
+                        val b2 = coeffs[co + 2]
+                        val a1 = coeffs[co + 3]
+                        val a2 = coeffs[co + 4]
 
-                    val sL = i shl 1
-                    val outL = b0 * l + z1[sL]
-                    z1[sL] = b1 * l - a1 * outL + z2[sL]
-                    z2[sL] = b2 * l - a2 * outL
-                    l = outL
+                        val sL = i shl 1
+                        val outL = b0 * l + z1[sL]
+                        z1[sL] = b1 * l - a1 * outL + z2[sL]
+                        z2[sL] = b2 * l - a2 * outL
+                        l = outL
 
-                    val sR = sL + 1
-                    val outR = b0 * r + z1[sR]
-                    z1[sR] = b1 * r - a1 * outR + z2[sR]
-                    z2[sR] = b2 * r - a2 * outR
-                    r = outR
+                        val sR = sL + 1
+                        val outR = b0 * r + z1[sR]
+                        z1[sR] = b1 * r - a1 * outR + z2[sR]
+                        z2[sR] = b2 * r - a2 * outR
+                        r = outR
+                    }
                 }
 
-                if (virt > 0.001f) {
+                if (doReverb) {
+                    reverb.processFrame(l, r, fb, damp, wet, dry, reverbFrameOut)
+                    l = reverbFrameOut[0]
+                    r = reverbFrameOut[1]
+                }
+
+                if (mono) {
+                    val m = 0.5f * (l + r)
+                    l = m
+                    r = m
+                } else if (virt > 0.001f) {
                     val mid = 0.5f * (l + r)
                     val side = 0.5f * (l - r) * (1f + virt)
                     l = mid + side
                     r = mid - side
                 }
 
-                outputBuffer.putShort(fastSoftLimitToShort(l))
-                outputBuffer.putShort(fastSoftLimitToShort(r))
+                l *= gL
+                r *= gR
+
+                outputBuffer.putShort(sampleToShort(l, limit))
+                outputBuffer.putShort(sampleToShort(r, limit))
             }
         } else {
             for (f in 0 until frameCount) {
                 for (ch in 0 until channels) {
                     var x = inputBuffer.short * preampScale
-                    for (i in 0 until 6) {
-                        if (!active[i]) continue
-                        val co = i * 5
-                        val si = i * channels + ch
-                        val out = coeffs[co] * x + z1[si]
-                        z1[si] = coeffs[co + 1] * x - coeffs[co + 3] * out + z2[si]
-                        z2[si] = coeffs[co + 2] * x - coeffs[co + 4] * out
-                        x = out
+                    if (bank.activeCount > 0) {
+                        for (i in 0 until FILTER_COUNT) {
+                            if (!active[i]) continue
+                            val co = i * 5
+                            val si = i * channels + ch
+                            val out = coeffs[co] * x + z1[si]
+                            z1[si] = coeffs[co + 1] * x - coeffs[co + 3] * out + z2[si]
+                            z2[si] = coeffs[co + 2] * x - coeffs[co + 4] * out
+                            x = out
+                        }
                     }
-                    outputBuffer.putShort(fastSoftLimitToShort(x))
+                    outputBuffer.putShort(sampleToShort(x, limit))
                 }
             }
         }
@@ -381,25 +551,27 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         outputBuffer.flip()
     }
 
-    /**
-     * Fast branchless rational soft-limiter (avoids expensive native tanh() per PCM sample).
-     */
-    private fun fastSoftLimitToShort(sample: Float): Short {
-        val limited = when {
-            sample > 0.90f -> {
-                val d = sample - 0.90f
-                0.90f + 0.10f * (d / (0.10f + d))
+    private fun sampleToShort(sample: Float, softLimit: Boolean): Short {
+        val out = if (softLimit) {
+            when {
+                sample > 0.90f -> {
+                    val d = sample - 0.90f
+                    0.90f + 0.10f * (d / (0.10f + d))
+                }
+                sample < -0.90f -> {
+                    val d = -sample - 0.90f
+                    -0.90f - 0.10f * (d / (0.10f + d))
+                }
+                else -> sample
             }
-            sample < -0.90f -> {
-                val d = -sample - 0.90f
-                -0.90f - 0.10f * (d / (0.10f + d))
-            }
-            else -> sample
+        } else {
+            sample.coerceIn(-1f, 1f)
         }
-        return (limited * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+        return (out * 32767f).toInt().coerceIn(-32768, 32767).toShort()
     }
 
     companion object {
+        private const val FILTER_COUNT = 12
         private const val INV_SHORT_MAX = 1f / 32768f
     }
 }
