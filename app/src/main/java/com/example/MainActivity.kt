@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.MusicAiViewModel
 import com.example.ai.configureAppCheck
 import com.example.data.NavTab
+import com.example.data.NowPlayingStyle
 import com.example.data.PlaylistIoManager
 import com.example.playback.FloatingBubbleService
 import com.example.ui.MainViewModel
@@ -77,6 +78,7 @@ import com.example.ui.screens.CreatePlaylistDialog
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.MusicAiBottomSheet
 import com.example.ui.screens.NowPlayingScreen
+import com.example.ui.screens.NowPlayingWaveLayout
 import com.example.ui.screens.PipPlayerContent
 import com.example.ui.screens.QueuePlaylistsScreen
 import com.example.ui.screens.RenamePlaylistDialog
@@ -680,41 +682,82 @@ private fun SonoraMainRoot(
             }
         }
 
-        // Full-screen atmospheric Now Playing sheet
+        // Full-screen Now Playing view (switches between Classic and Wave layout)
         AnimatedVisibility(
             visible = playback.isNowPlayingOpen && playback.currentTrack != null,
             enter = slideInVertically(initialOffsetY = { it }),
             exit = slideOutVertically(targetOffsetY = { it }),
         ) {
-            NowPlayingScreen(
-                playback = playback,
-                stats = stats,
-                backgroundConfig = prefs.backgroundConfig,
-                onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
-                onMinimizeBubble = {
-                    if (hasOverlayPermission) {
-                        onLaunchSystemBubbleNow()
-                    } else {
-                        viewModel.playbackController.setInAppBubbleVisible(true)
-                    }
-                },
-                onOpenSleepTimer = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) } },
-                onOpenStats = {
-                    viewModel.playbackController.setNowPlayingOpen(false)
-                    viewModel.selectTab(NavTab.CONTROL)
-                },
-                onOpenAiTrackInsight = {
-                    playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
-                    showAiSheet = true
-                },
-                onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
-                onNext = { viewModel.playbackController.skipNext() },
-                onPrevious = { viewModel.playbackController.skipPrevious() },
-                onSeekTo = { viewModel.playbackController.seekTo(it) },
-                onToggleShuffle = { viewModel.playbackController.toggleShuffle() },
-                onCycleRepeat = { viewModel.playbackController.cycleRepeatMode() },
-                onSetRating = { id, r -> viewModel.setTrackRating(id, r) },
-            )
+            if (prefs.nowPlayingStyle == NowPlayingStyle.COMPACT_WAVE) {
+                NowPlayingWaveLayout(
+                    playback = playback,
+                    backgroundConfig = prefs.backgroundConfig,
+                    selectedTab = selectedTab,
+                    onSelectTab = { viewModel.selectTab(it) },
+                    onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
+                    onToggleStyle = { viewModel.toggleNowPlayingStyle() },
+                    onMinimizeBubble = {
+                        if (hasOverlayPermission) {
+                            onLaunchSystemBubbleNow()
+                        } else {
+                            viewModel.playbackController.setInAppBubbleVisible(true)
+                        }
+                    },
+                    onOpenSleepTimer = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) } },
+                    onOpenEqualizer = {
+                        viewModel.playbackController.setNowPlayingOpen(false)
+                        viewModel.selectTab(NavTab.CONTROL)
+                    },
+                    onOpenThemes = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
+                    onOpenAiTrackInsight = {
+                        playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
+                        showAiSheet = true
+                    },
+                    onAddCurrentTrackToPlaylist = {
+                        playback.currentTrack?.let { track ->
+                            viewModel.updateDialogs { it.copy(showAddToPlaylistSheet = listOf(track.id)) }
+                        }
+                    },
+                    onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                    onNext = { viewModel.playbackController.skipNext() },
+                    onPrevious = { viewModel.playbackController.skipPrevious() },
+                    onSeekTo = { viewModel.playbackController.seekTo(it) },
+                    onToggleShuffle = { viewModel.playbackController.toggleShuffle() },
+                    onCycleRepeat = { viewModel.playbackController.cycleRepeatMode() },
+                    onSetRating = { id, r -> viewModel.setTrackRating(id, r) },
+                )
+            } else {
+                NowPlayingScreen(
+                    playback = playback,
+                    stats = stats,
+                    backgroundConfig = prefs.backgroundConfig,
+                    onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
+                    onToggleStyle = { viewModel.toggleNowPlayingStyle() },
+                    onMinimizeBubble = {
+                        if (hasOverlayPermission) {
+                            onLaunchSystemBubbleNow()
+                        } else {
+                            viewModel.playbackController.setInAppBubbleVisible(true)
+                        }
+                    },
+                    onOpenSleepTimer = { viewModel.updateDialogs { it.copy(showSleepTimerSheet = true) } },
+                    onOpenStats = {
+                        viewModel.playbackController.setNowPlayingOpen(false)
+                        viewModel.selectTab(NavTab.CONTROL)
+                    },
+                    onOpenAiTrackInsight = {
+                        playback.currentTrack?.let { aiViewModel.analyzeCurrentTrack(it) }
+                        showAiSheet = true
+                    },
+                    onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
+                    onNext = { viewModel.playbackController.skipNext() },
+                    onPrevious = { viewModel.playbackController.skipPrevious() },
+                    onSeekTo = { viewModel.playbackController.seekTo(it) },
+                    onToggleShuffle = { viewModel.playbackController.toggleShuffle() },
+                    onCycleRepeat = { viewModel.playbackController.cycleRepeatMode() },
+                    onSetRating = { id, r -> viewModel.setTrackRating(id, r) },
+                )
+            }
         }
 
         // Dialogs & Bottom Sheets
@@ -798,7 +841,9 @@ private fun SonoraMainRoot(
             ThemeStyleBottomSheet(
                 currentStyle = prefs.appThemeStyle,
                 backgroundConfig = prefs.backgroundConfig,
+                nowPlayingStyle = prefs.nowPlayingStyle,
                 onSelectStyle = { viewModel.setAppThemeStyle(it) },
+                onSelectNowPlayingStyle = { viewModel.setNowPlayingStyle(it) },
                 onSelectBackgroundPreset = { viewModel.selectBackgroundPreset(it) },
                 onPickCustomBackground = launchBackgroundPicker,
                 onUpdateBackgroundConfig = { transform -> viewModel.updateBackgroundConfig(transform) },

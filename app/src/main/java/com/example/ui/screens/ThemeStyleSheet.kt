@@ -62,6 +62,7 @@ import com.example.R
 import com.example.data.AppThemeStyle
 import com.example.data.BackgroundConfig
 import com.example.data.BackgroundPreset
+import com.example.data.NowPlayingStyle
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraPalettes
@@ -79,7 +80,9 @@ import java.io.File
 fun ThemeStyleBottomSheet(
     currentStyle: AppThemeStyle,
     backgroundConfig: BackgroundConfig,
+    nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.COMPACT_WAVE,
     onSelectStyle: (AppThemeStyle) -> Unit,
+    onSelectNowPlayingStyle: (NowPlayingStyle) -> Unit = {},
     onSelectBackgroundPreset: (BackgroundPreset) -> Unit,
     onPickCustomBackground: () -> Unit,
     onUpdateBackgroundConfig: ((BackgroundConfig) -> BackgroundConfig) -> Unit,
@@ -375,6 +378,57 @@ fun ThemeStyleBottomSheet(
                                         activeTrackColor = SonoraIndigoBadge,
                                     ),
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // SECTION 1.5: Now Playing layout selector (Clásico / Onda)
+                item(key = "player_layout_section") {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = SonoraSurfaceCard,
+                        border = BorderStroke(1.dp, SonoraSurfacePillBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "Diseño del reproductor",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = SonoraTextPrimary,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                NowPlayingStyle.entries.forEach { styleOption ->
+                                    val selected = styleOption == nowPlayingStyle
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (selected) SonoraIndigoBadge.copy(alpha = 0.25f) else SonoraSurfacePill,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) SonoraMintAccent else SonoraSurfacePillBorder,
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .clickable { onSelectNowPlayingStyle(styleOption) }
+                                            .testTag("player_layout_${styleOption.name.lowercase()}"),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(vertical = 10.dp)) {
+                                            Text(
+                                                text = styleOption.displayName,
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                ),
+                                                color = if (selected) SonoraMintAccent else SonoraTextPrimary,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

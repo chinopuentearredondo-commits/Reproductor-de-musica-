@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.BubbleChart
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -101,6 +102,7 @@ fun NowPlayingScreen(
     stats: ListeningStatsSummary,
     backgroundConfig: BackgroundConfig = BackgroundConfig(),
     onClose: () -> Unit,
+    onToggleStyle: () -> Unit = {},
     onMinimizeBubble: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenStats: () -> Unit,
@@ -171,6 +173,17 @@ fun NowPlayingScreen(
                 }
 
                 Row {
+                    IconButton(
+                        onClick = onToggleStyle,
+                        modifier = Modifier.testTag("classic_to_wave_toggle"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.GraphicEq,
+                            contentDescription = "Cambiar a vista onda",
+                            tint = SonoraMintAccent,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                     IconButton(
                         onClick = onOpenAiTrackInsight,
                         modifier = Modifier.testTag("now_playing_ai_button"),

@@ -15,6 +15,7 @@ import com.example.data.ImportedPlaylistData
 import com.example.data.LibraryViewMode
 import com.example.data.ListeningStatsSummary
 import com.example.data.NavTab
+import com.example.data.NowPlayingStyle
 import com.example.data.PlaybackUiState
 import com.example.data.PlaylistSummary
 import com.example.data.PreferencesRepository
@@ -364,6 +365,18 @@ class MainViewModel(
             preferences.saveBackgroundConfig(BackgroundConfig())
             _messages.tryEmit("Fondo restablecido")
         }
+    }
+
+    fun setNowPlayingStyle(style: NowPlayingStyle) {
+        viewModelScope.launch {
+            preferences.setNowPlayingStyle(style)
+        }
+    }
+
+    fun toggleNowPlayingStyle() {
+        val current = userPreferences.value.nowPlayingStyle
+        val next = if (current == NowPlayingStyle.CLASSIC) NowPlayingStyle.COMPACT_WAVE else NowPlayingStyle.CLASSIC
+        setNowPlayingStyle(next)
     }
 
     fun showMessage(msg: String) {

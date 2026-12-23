@@ -46,6 +46,7 @@ class PreferencesRepository(private val context: Context) {
         val BG_CUSTOM_PATH = stringPreferencesKey("bg_custom_path")
         val BG_DIM_OVERLAY = floatPreferencesKey("bg_dim_overlay")
         val BG_BLUR_DP = floatPreferencesKey("bg_blur_dp")
+        val NOW_PLAYING_STYLE = stringPreferencesKey("now_playing_style")
 
         // Real-time DSP Equalizer keys
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
@@ -76,6 +77,10 @@ class PreferencesRepository(private val context: Context) {
         val bgPreset = prefs[Keys.BG_PRESET]?.let { name ->
             BackgroundPreset.entries.firstOrNull { it.name == name }
         } ?: BackgroundPreset.NONE
+
+        val npStyle = prefs[Keys.NOW_PLAYING_STYLE]?.let { name ->
+            NowPlayingStyle.entries.firstOrNull { it.name == name }
+        } ?: NowPlayingStyle.COMPACT_WAVE
 
         val bandsMb = prefs[Keys.EQ_BANDS_MB]
             ?.split(",")
@@ -113,6 +118,7 @@ class PreferencesRepository(private val context: Context) {
                 dimOverlay = (prefs[Keys.BG_DIM_OVERLAY] ?: 0.52f).coerceIn(0.08f, 0.92f),
                 blurDp = (prefs[Keys.BG_BLUR_DP] ?: 0f).coerceIn(0f, 24f),
             ),
+            nowPlayingStyle = npStyle,
             eqConfig = EqualizerConfig(
                 enabled = prefs[Keys.EQ_ENABLED] ?: false,
                 bandsMb = bandsMb,
@@ -195,6 +201,10 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BG_DIM_OVERLAY] = config.dimOverlay.coerceIn(0.08f, 0.92f)
             prefs[Keys.BG_BLUR_DP] = config.blurDp.coerceIn(0f, 24f)
         }
+    }
+
+    suspend fun setNowPlayingStyle(style: NowPlayingStyle) {
+        context.sonoraDataStore.edit { it[Keys.NOW_PLAYING_STYLE] = style.name }
     }
 
     suspend fun saveEqConfig(config: EqualizerConfig) {

@@ -71,6 +71,11 @@ data class BackgroundConfig(
     val blurDp: Float = 0f,
 )
 
+enum class NowPlayingStyle(val displayName: String) {
+    CLASSIC("Clásico"),
+    COMPACT_WAVE("Onda"),
+}
+
 enum class BubbleRingColor(val hex: String, val label: String) {
     MINT("#6FE3A8", "Menta"),
     INDIGO("#7786E0", "Índigo"),
@@ -152,6 +157,7 @@ data class UserPreferences(
     val bubbleConfig: FloatingBubbleConfig = FloatingBubbleConfig(),
     val appThemeStyle: AppThemeStyle = AppThemeStyle.EMERALD_FOREST,
     val backgroundConfig: BackgroundConfig = BackgroundConfig(),
+    val nowPlayingStyle: NowPlayingStyle = NowPlayingStyle.COMPACT_WAVE,
     val eqConfig: EqualizerConfig = EqualizerConfig(),
 )
 
