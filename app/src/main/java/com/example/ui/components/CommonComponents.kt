@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -65,9 +66,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -200,14 +205,18 @@ fun AlbumArtThumbnail(
     ) {
         if (track?.albumArtUri != null) {
             val context = LocalContext.current
-            val widthPx = with(androidx.compose.ui.platform.LocalDensity.current) { actualWidth.roundToPx().coerceIn(64, 960) }
-            val heightPx = with(androidx.compose.ui.platform.LocalDensity.current) { actualHeight.roundToPx().coerceIn(64, 960) }
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val widthPx = with(density) { actualWidth.roundToPx().coerceIn(64, 960) }
+            val heightPx = with(density) { actualHeight.roundToPx().coerceIn(64, 960) }
+            val request = remember(context, track.albumArtUri, widthPx, heightPx) {
+                ImageRequest.Builder(context)
                     .data(track.albumArtUri)
                     .size(widthPx, heightPx)
                     .crossfade(false)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 placeholder = fallbackPainter,
                 error = fallbackPainter,
                 fallback = fallbackPainter,
@@ -232,52 +241,64 @@ fun AnimatedMiniEqualizer(
     tint: Color = SonoraMintAccent,
     modifier: Modifier = Modifier,
 ) {
-    val h1: Float
-    val h2: Float
-    val h3: Float
-    if (isPlaying) {
+    val barHeights = if (isPlaying) {
         val transition = rememberInfiniteTransition(label = "eq_bars")
-        val bar1 by transition.animateFloat(
+        val bar1 = transition.animateFloat(
             initialValue = 0.25f,
             targetValue = 0.95f,
             animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
             label = "b1",
         )
-        val bar2 by transition.animateFloat(
+        val bar2 = transition.animateFloat(
             initialValue = 0.9f,
             targetValue = 0.3f,
             animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
             label = "b2",
         )
-        val bar3 by transition.animateFloat(
+        val bar3 = transition.animateFloat(
             initialValue = 0.4f,
             targetValue = 1.0f,
             animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
             label = "b3",
         )
-        h1 = bar1
-        h2 = bar2
-        h3 = bar3
+        Triple(bar1, bar2, bar3)
     } else {
-        h1 = 0.35f
-        h2 = 0.65f
-        h3 = 0.45f
+        null
     }
 
-    Row(
-        modifier = modifier.height(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        listOf(h1, h2, h3).forEach { frac ->
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .height((12f * frac).dp.coerceAtLeast(3.dp))
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(tint),
-            )
-        }
+    // Single GPU Canvas draw pass: zero measure/layout passes per frame inside LazyColumn rows
+    Canvas(modifier = modifier.size(width = 12.dp, height = 14.dp)) {
+        val barW = 2.5.dp.toPx()
+        val gap = 2.dp.toPx()
+        val minH = 3.dp.toPx()
+        val maxH = size.height
+        val corner = CornerRadius(barW / 2f, barW / 2f)
+        val f1 = barHeights?.first?.value ?: 0.35f
+        val f2 = barHeights?.second?.value ?: 0.65f
+        val f3 = barHeights?.third?.value ?: 0.45f
+
+        val h1 = (maxH * f1).coerceAtLeast(minH)
+        val h2 = (maxH * f2).coerceAtLeast(minH)
+        val h3 = (maxH * f3).coerceAtLeast(minH)
+
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(0f, maxH - h1),
+            size = Size(barW, h1),
+            cornerRadius = corner,
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(barW + gap, maxH - h2),
+            size = Size(barW, h2),
+            cornerRadius = corner,
+        )
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset((barW + gap) * 2f, maxH - h3),
+            size = Size(barW, h3),
+            cornerRadius = corner,
+        )
     }
 }
 

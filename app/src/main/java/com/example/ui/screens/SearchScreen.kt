@@ -108,7 +108,7 @@ fun SearchScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(availableFormats) { fmt ->
+                items(availableFormats, key = { it }, contentType = { "format_chip" }) { fmt ->
                     val selected = formatFilter.equals(fmt, ignoreCase = true)
                     FilterChip(
                         selected = selected,
@@ -140,7 +140,7 @@ fun SearchScreen(
                 .weight(1f),
             contentPadding = PaddingValues(bottom = 150.dp),
         ) {
-            items(results, key = { it.id }) { track ->
+            items(results, key = { it.id }, contentType = { "search_song_row" }) { track ->
                 SongListRow(
                     track = track,
                     isCurrent = playback.currentTrack?.id == track.id,

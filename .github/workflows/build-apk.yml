@@ -25,6 +25,7 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '21'
+          cache: 'gradle'
 
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v3
@@ -55,7 +56,7 @@ jobs:
         run: |
           BASE_VERSION_CODE="$(grep -oE '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' || true)"
           if [ -z "$BASE_VERSION_CODE" ]; then
-            BASE_VERSION_CODE=21
+            BASE_VERSION_CODE=24
           fi
           VERSION_CODE=$((BASE_VERSION_CODE + GITHUB_RUN_NUMBER))
           VERSION_NAME="${BASE_VERSION_CODE}.${GITHUB_RUN_NUMBER}"
@@ -65,12 +66,18 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
-          if [ -n "$UPLOAD_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+          MISSING=""
+          [ -z "$UPLOAD_KEYSTORE_BASE64" ] && MISSING="${MISSING} UPLOAD_KEYSTORE_BASE64"
+          [ -z "$STORE_PASSWORD" ] && MISSING="${MISSING} STORE_PASSWORD"
+          [ -z "$KEY_PASSWORD" ] && MISSING="${MISSING} KEY_PASSWORD"
+
+          if [ -z "$MISSING" ]; then
             echo "build_mode=release" >> "$GITHUB_OUTPUT"
             echo "Modo Release detectado: se firmará con la llave permanente de GitHub Secrets."
           else
+            echo "missing_secrets=${MISSING# }" >> "$GITHUB_OUTPUT"
             echo "build_mode=debug_fixed" >> "$GITHUB_OUTPUT"
-            echo "::warning::Secrets de Release no configurados (UPLOAD_KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD). Se usará la llave fija debug.keystore.base64 del repositorio para NO cambiar la firma entre actualizaciones."
+            echo "::warning::Faltan Secrets de Release:${MISSING}. Configúralos en Settings → Secrets and variables → Actions para compilar APK Release optimizado."
           fi
 
       - name: Preparar y validar keystore permanente
@@ -78,20 +85,45 @@ jobs:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
+          MISSING_SECRETS: ${{ steps.meta.outputs.missing_secrets }}
         run: |
           if [ "$BUILD_MODE" = "release" ]; then
-            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks"
+            printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks" || {
+              echo "::error::UPLOAD_KEYSTORE_BASE64 no es un texto Base64 válido. Copia el contenido completo sin comillas ni texto extra."
+              exit 1
+            }
+            if [ ! -s "${GITHUB_WORKSPACE}/my-upload-key.jks" ]; then
+              echo "::error::UPLOAD_KEYSTORE_BASE64 decodificó un archivo vacío."
+              exit 1
+            fi
             keytool -list -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" -storepass "$STORE_PASSWORD" >/dev/null || {
               echo "::error::No se pudo abrir my-upload-key.jks. Verifica UPLOAD_KEYSTORE_BASE64 y STORE_PASSWORD en GitHub Secrets."
               exit 1
             }
-            echo "Llave Release validada en my-upload-key.jks"
+            keytool -list -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" -storepass "$STORE_PASSWORD" -alias upload >/dev/null || {
+              echo "::error::La llave abrió correctamente, pero falta el alias 'upload'. Genera tu llave con '-alias upload' (ver docs/ACTUALIZACIONES_GITHUB.md)."
+              exit 1
+            }
+            echo "Llave Release validada en my-upload-key.jks (alias 'upload' confirmado)."
           else
             if [ ! -f "debug.keystore.base64" ]; then
-              echo "::error::No se encontró debug.keystore.base64 y faltan los Secrets de Release. Se detiene la compilación para evitar generar una firma aleatoria que rompa las actualizaciones."
+              {
+                echo "## ⚠️ Faltan Secrets de Release para compilar Music 3000"
+                echo ""
+                echo "Faltan estos Secrets en **Settings → Secrets and variables → Actions → New repository secret**:"
+                echo "- \`${MISSING_SECRETS}\`"
+                echo ""
+                echo "Sigue la guía paso a paso (opción **celular Android con Termux** o **PC**) en \`docs/ACTUALIZACIONES_GITHUB.md\`:"
+                echo "1. \`UPLOAD_KEYSTORE_BASE64\` — contenido Base64 de tu \`my-upload-key.jks\` (creado con \`-alias upload\`)."
+                echo "2. \`STORE_PASSWORD\` — contraseña del almacén."
+                echo "3. \`KEY_PASSWORD\` — contraseña del alias \`upload\`."
+                echo ""
+                echo "> Cuando los agregues, pulsa **Re-run all jobs** y GitHub publicará tu APK **Release** optimizado y mucho más fluido."
+              } >> "$GITHUB_STEP_SUMMARY"
+              echo "::error::Faltan Secrets de Release (${MISSING_SECRETS}) y debug.keystore.base64 no está en el repo. Agrega los 3 Secrets siguiendo docs/ACTUALIZACIONES_GITHUB.md y vuelve a ejecutar."
               exit 1
             fi
-            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore
             keytool -list -keystore debug.keystore -storepass android >/dev/null || {
               echo "::error::El archivo debug.keystore.base64 no pudo decodificarse correctamente."
               exit 1
@@ -193,9 +225,9 @@ jobs:
           SHA256_VAL="$(awk '{print $1}' Music-3000.apk.sha256)"
           BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
           if [ "$BUILD_MODE" = "release" ]; then
-            MODE_LABEL="Release firmado (sin modo depuración)"
+            MODE_LABEL="Release optimizado y firmado (ART AOT, sin modo depuración)"
           else
-            MODE_LABEL="Firma fija temporal desde debug.keystore.base64 (agrega Secrets de Release para reducir alertas de Play Protect)"
+            MODE_LABEL="Firma fija temporal desde debug.keystore.base64 (agrega Secrets de Release para máxima fluidez y menos alertas de Play Protect)"
           fi
           NOTES="$(printf '%s\n' \
             "Actualización automática de **Music 3000 v${VERSION_NAME}** (código \`${VERSION_CODE}\`)." \

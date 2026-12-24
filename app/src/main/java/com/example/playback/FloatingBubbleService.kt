@@ -148,6 +148,13 @@ class FloatingBubbleService : Service() {
                 updatePlaybackState(state)
             }
         }
+        serviceScope.launch {
+            app.playbackController.playbackPositionMs.collectLatest { posMs ->
+                val dur = app.playbackController.playbackState.value.durationMs
+                val progress = if (dur > 0L) (posMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+                bubbleView?.setProgress(progress)
+            }
+        }
     }
 
     private fun dp(value: Float): Int = TypedValue.applyDimension(
@@ -469,8 +476,10 @@ class FloatingBubbleService : Service() {
 
     private fun updatePlaybackState(state: PlaybackUiState) {
         isPlaying = state.isPlaying
-        val progress = if (state.durationMs > 0L) {
-            (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+        val dur = state.durationMs
+        val pos = app.playbackController.playbackPositionMs.value
+        val progress = if (dur > 0L) {
+            (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
         } else 0f
         bubbleView?.setProgress(progress)
 

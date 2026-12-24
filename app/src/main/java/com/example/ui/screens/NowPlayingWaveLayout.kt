@@ -98,6 +98,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import com.example.R
 import com.example.data.AnimatedThemeStyle
 import com.example.data.BackgroundConfig
@@ -165,6 +167,7 @@ fun NowPlayingWaveLayout(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onSetRating: (String, Int) -> Unit,
+    positionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier,
 ) {
     val track = playback.currentTrack ?: return
@@ -186,6 +189,7 @@ fun NowPlayingWaveLayout(
     val uiReactiveState = rememberThrottledReactiveSnapshot(
         source = reactiveState,
         style = animatedThemeStyle,
+        isPlaying = playback.isPlaying,
     )
     val reactiveSnap = uiReactiveState.value
     val rgb = remember(animatedThemeStyle, reactiveSnap) {
@@ -245,24 +249,38 @@ fun NowPlayingWaveLayout(
     var smoothPosMs by remember(track.id) { mutableDoubleStateOf(playback.positionMs.toDouble()) }
 
     val latestIsPlaying by rememberUpdatedState(playback.isPlaying)
-    LaunchedEffect(track.id, playback.positionMs, playback.isPlaying) {
-        if (isDraggingWaveform) return@LaunchedEffect
-        val nowNanos = SystemClock.elapsedRealtimeNanos()
-        val extrapolated = if (playback.isPlaying) {
-            (anchorPosMs + (nowNanos - anchorTimeNanos) / 1_000_000.0)
-                .coerceIn(0.0, duration.toDouble())
-        } else {
-            anchorPosMs
+    val syncClockToPosition: (Long) -> Unit = remember(track.id, duration) {
+        { targetPosMs ->
+            if (!isDraggingWaveform) {
+                val nowNanos = SystemClock.elapsedRealtimeNanos()
+                val playingNow = latestIsPlaying
+                val extrapolated = if (playingNow) {
+                    (anchorPosMs + (nowNanos - anchorTimeNanos) / 1_000_000.0)
+                        .coerceIn(0.0, duration.toDouble())
+                } else {
+                    anchorPosMs
+                }
+                val target = targetPosMs.toDouble().coerceIn(0.0, duration.toDouble())
+                val drift = abs(target - extrapolated)
+                if (!playingNow || drift >= 220.0) {
+                    anchorPosMs = target
+                    anchorTimeNanos = nowNanos
+                    smoothPosMs = target
+                } else {
+                    anchorPosMs = extrapolated + (target - extrapolated) * 0.35
+                    anchorTimeNanos = nowNanos
+                }
+            }
         }
-        val target = playback.positionMs.toDouble().coerceIn(0.0, duration.toDouble())
-        val drift = abs(target - extrapolated)
-        if (!playback.isPlaying || drift >= 220.0) {
-            anchorPosMs = target
-            anchorTimeNanos = nowNanos
-            smoothPosMs = target
-        } else {
-            anchorPosMs = extrapolated + (target - extrapolated) * 0.35
-            anchorTimeNanos = nowNanos
+    }
+
+    LaunchedEffect(track.id, playback.positionMs, playback.isPlaying) {
+        syncClockToPosition(positionMsFlow?.value ?: playback.positionMs)
+    }
+
+    LaunchedEffect(track.id, positionMsFlow) {
+        positionMsFlow?.collectLatest { livePos ->
+            syncClockToPosition(livePos)
         }
     }
 
@@ -308,10 +326,12 @@ fun NowPlayingWaveLayout(
     val liked = track.rating >= 4
     val disliked = track.rating == 1
 
-    val coverBorderBrush = if (rgb.isActive) {
-        Brush.linearGradient(listOf(rgb.primary, rgb.secondary, rgb.tertiary))
-    } else {
-        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+    val coverBorderBrush = remember(rgb) {
+        if (rgb.isActive) {
+            Brush.linearGradient(listOf(rgb.primary, rgb.secondary, rgb.tertiary))
+        } else {
+            null
+        }
     }
 
     val pillBorderColor = if (rgb.isActive) {
@@ -473,7 +493,7 @@ fun NowPlayingWaveLayout(
                             spotColor = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
                         )
                         .then(
-                            if (rgb.isActive) {
+                            if (coverBorderBrush != null) {
                                 Modifier.border(
                                     width = 2.5.dp,
                                     brush = coverBorderBrush,
@@ -1124,6 +1144,9 @@ private fun InteractiveWaveformSeekbar(
     val latestOnDragStart by rememberUpdatedState(onDragStart)
     val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
+    val corner = remember(barWidthPx) { CornerRadius(barWidthPx / 2f, barWidthPx / 2f) }
+    val hasPopulatedWave = remember(amplitudes) { amplitudes != null && amplitudes.any { it > 0.01f } }
+
     Canvas(
         modifier = modifier
             .pointerInput(trackId, durationMs, totalWaveWidthPx) {
@@ -1165,7 +1188,6 @@ private fun InteractiveWaveformSeekbar(
         val centerX = totalW / 2f
         val centerY = totalH / 2f
         val maxBarH = totalH * 0.86f
-        val corner = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
 
         val currentMs = latestPosProvider()
         val snap = latestReactiveProvider()
@@ -1191,7 +1213,6 @@ private fun InteractiveWaveformSeekbar(
         val playheadHaloColor = Color.Black.copy(alpha = 0.38f)
 
         val wave = amplitudes
-        val hasPopulatedWave = wave != null && wave.any { it > 0.01f }
 
         if (!hasPopulatedWave || wave == null) {
             // While decoding first bytes (or silence), show a live reactive rhythmic wave instead of a dead flat line!

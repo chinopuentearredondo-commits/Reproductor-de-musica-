@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -354,7 +355,11 @@ fun LibraryScreen(
                         .weight(1f),
                     contentPadding = PaddingValues(top = 4.dp, bottom = 150.dp),
                 ) {
-                    items(tracks.size, key = { idx -> tracks[idx].id }) { index ->
+                    items(
+                        count = tracks.size,
+                        key = { idx -> tracks[idx].id },
+                        contentType = { "song_row" },
+                    ) { index ->
                         val track = tracks[index]
                         val activePlId = header.activePlaylistId
                         SongListRow(
@@ -375,6 +380,26 @@ fun LibraryScreen(
                 }
             }
         } else {
+            // Precompute category stats and grouped collections once per library change (not per scroll/recompose!)
+            val categoryStats = remember(allRawTracks) {
+                val playedCount = allRawTracks.count { it.playCount > 0 || it.totalListenedMs > 0L }
+                val formatCount = allRawTracks.map { it.format.uppercase() }.distinct().size
+                val albumCount = allRawTracks.map { it.album }.distinct().size
+                val artistCount = allRawTracks.map { it.artist }.distinct().size
+                val ratedCount = allRawTracks.count { it.rating > 0 }
+                listOf(playedCount, formatCount, albumCount, artistCount, ratedCount)
+            }
+            val enabledFolderCount = remember(folders) { folders.count { it.isEnabled } }
+            val albums = remember(allRawTracks) {
+                allRawTracks.groupBy { it.album }.entries.sortedBy { it.key.lowercase() }
+            }
+            val artists = remember(allRawTracks) {
+                allRawTracks.groupBy { it.artist }.entries.sortedBy { it.key.lowercase() }
+            }
+            val formats = remember(allRawTracks) {
+                allRawTracks.groupBy { it.format.uppercase() }.entries.sortedByDescending { it.value.size }
+            }
+
             // Categories / Folders / Albums / Artists / Formats view
             LazyColumn(
                 modifier = Modifier
@@ -385,7 +410,13 @@ fun LibraryScreen(
             ) {
                 when (header.viewMode) {
                     LibraryViewMode.CATEGORIES -> {
-                        item {
+                        val playedCount = categoryStats[0]
+                        val formatCount = categoryStats[1]
+                        val albumCount = categoryStats[2]
+                        val artistCount = categoryStats[3]
+                        val ratedCount = categoryStats[4]
+
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Todas las canciones",
                                 subtitle = "${allRawTracks.size} pistas",
@@ -394,8 +425,7 @@ fun LibraryScreen(
                                 onClick = onOpenAllSongs,
                             )
                         }
-                        item {
-                            val playedCount = allRawTracks.count { it.playCount > 0 || it.totalListenedMs > 0L }
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Más escuchadas",
                                 subtitle = if (playedCount > 0) "$playedCount canciones en tu ranking" else "Empieza a reproducir para ver tu top",
@@ -404,17 +434,16 @@ fun LibraryScreen(
                                 onClick = onOpenMostPlayed,
                             )
                         }
-                        item {
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Carpetas",
-                                subtitle = "${folders.count { it.isEnabled }} activas de ${folders.size}",
+                                subtitle = "$enabledFolderCount activas de ${folders.size}",
                                 icon = Icons.Outlined.FolderOpen,
                                 accent = SonoraMintAccent,
                                 onClick = { onOpenMode(LibraryViewMode.FOLDERS, "Carpetas") },
                             )
                         }
-                        item {
-                            val formatCount = allRawTracks.map { it.format.uppercase() }.distinct().size
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Tipos de archivo",
                                 subtitle = "$formatCount formatos (MP3, WAV, FLAC…)",
@@ -423,8 +452,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.FORMATS, "Tipos de archivo") },
                             )
                         }
-                        item {
-                            val albumCount = allRawTracks.map { it.album }.distinct().size
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Álbumes",
                                 subtitle = "$albumCount álbumes",
@@ -433,8 +461,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.ALBUMS, "Álbumes") },
                             )
                         }
-                        item {
-                            val artistCount = allRawTracks.map { it.artist }.distinct().size
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Artistas",
                                 subtitle = "$artistCount artistas",
@@ -443,8 +470,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.ARTISTS, "Artistas") },
                             )
                         }
-                        item {
-                            val ratedCount = allRawTracks.count { it.rating > 0 }
+                        item(contentType = "category_card") {
                             CategoryCard(
                                 title = "Mejor puntuadas",
                                 subtitle = "$ratedCount canciones con estrellas",
@@ -453,7 +479,7 @@ fun LibraryScreen(
                                 onClick = onOpenRated,
                             )
                         }
-                        item {
+                        item(contentType = "category_footer") {
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
                                 onClick = onOpenFolderPicker,
@@ -472,7 +498,7 @@ fun LibraryScreen(
                     }
 
                     LibraryViewMode.FOLDERS -> {
-                        items(folders, key = { it.path }) { folder ->
+                        items(folders, key = { it.path }, contentType = { "folder_card" }) { folder ->
                             CategoryCard(
                                 title = folder.name,
                                 subtitle = "${folder.trackCount} canciones • ${folder.formats.joinToString("/")}".trimEnd(' ', '•'),
@@ -481,12 +507,11 @@ fun LibraryScreen(
                                 onClick = { onOpenFolder(folder) },
                             )
                         }
-                        item { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     LibraryViewMode.ALBUMS -> {
-                        val albums = allRawTracks.groupBy { it.album }.entries.sortedBy { it.key.lowercase() }
-                        items(albums, key = { it.key }) { (album, list) ->
+                        items(albums, key = { it.key }, contentType = { "album_card" }) { (album, list) ->
                             CategoryCard(
                                 title = album,
                                 subtitle = "${list.firstOrNull()?.artist ?: ""} • ${list.size} canciones",
@@ -495,12 +520,11 @@ fun LibraryScreen(
                                 onClick = { onOpenAlbum(album) },
                             )
                         }
-                        item { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     LibraryViewMode.ARTISTS -> {
-                        val artists = allRawTracks.groupBy { it.artist }.entries.sortedBy { it.key.lowercase() }
-                        items(artists, key = { it.key }) { (artist, list) ->
+                        items(artists, key = { it.key }, contentType = { "artist_card" }) { (artist, list) ->
                             CategoryCard(
                                 title = artist,
                                 subtitle = "${list.size} canciones",
@@ -509,12 +533,11 @@ fun LibraryScreen(
                                 onClick = { onOpenArtist(artist) },
                             )
                         }
-                        item { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     LibraryViewMode.FORMATS -> {
-                        val formats = allRawTracks.groupBy { it.format.uppercase() }.entries.sortedByDescending { it.value.size }
-                        items(formats, key = { it.key }) { (fmt, list) ->
+                        items(formats, key = { it.key }, contentType = { "format_card" }) { (fmt, list) ->
                             CategoryCard(
                                 title = fmt,
                                 subtitle = "${list.size} archivos de audio",
@@ -523,7 +546,7 @@ fun LibraryScreen(
                                 onClick = { onOpenFormat(fmt) },
                             )
                         }
-                        item { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     else -> Unit

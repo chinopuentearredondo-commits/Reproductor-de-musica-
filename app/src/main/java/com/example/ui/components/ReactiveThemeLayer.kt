@@ -111,7 +111,12 @@ fun rememberAudioReactiveSnapshot(
             state.value = AudioReactiveSnapshot()
             return@LaunchedEffect
         }
-        val minStepNanos = if (lowPowerMode) 38_000_000L else 0L
+        // Full 60-120Hz when playing normally; ~26fps in Game Mode; ~12fps gentle breathing when paused in RGB mode
+        val minStepNanos = when {
+            !isPlaying && style == AnimatedThemeStyle.RGB_FULL -> 80_000_000L
+            lowPowerMode -> 38_000_000L
+            else -> 0L
+        }
         var lastFrameNanos = 0L
         var lastEmitNanos = 0L
         var phase = state.value.phase
@@ -196,10 +201,12 @@ fun rememberAudioReactiveSnapshot(
 fun rememberThrottledReactiveSnapshot(
     source: State<AudioReactiveSnapshot>,
     style: AnimatedThemeStyle,
+    isPlaying: Boolean = true,
     minIntervalMs: Long = 55L,
 ): State<AudioReactiveSnapshot> {
     val throttled = remember { mutableStateOf(source.value) }
-    LaunchedEffect(source, style, minIntervalMs) {
+    val effectiveIntervalMs = if (isPlaying) minIntervalMs else maxOf(minIntervalMs, 140L)
+    LaunchedEffect(source, style, effectiveIntervalMs) {
         if (style != AnimatedThemeStyle.RGB_FULL) {
             throttled.value = AudioReactiveSnapshot()
             return@LaunchedEffect
@@ -211,11 +218,11 @@ fun rememberThrottledReactiveSnapshot(
             val prev = throttled.value
             val hueDelta = kotlin.math.abs(cur.hueDeg - prev.hueDeg)
             val beatDelta = kotlin.math.abs(cur.beat - prev.beat)
-            if (now - lastEmitMs >= minIntervalMs && (hueDelta >= 2.2f || beatDelta >= 0.08f || cur.isSilent != prev.isSilent)) {
+            if (now - lastEmitMs >= effectiveIntervalMs && (hueDelta >= 2.2f || beatDelta >= 0.08f || cur.isSilent != prev.isSilent)) {
                 throttled.value = cur
                 lastEmitMs = now
             }
-            kotlinx.coroutines.delay(minIntervalMs)
+            kotlinx.coroutines.delay(effectiveIntervalMs)
         }
     }
     return throttled
@@ -235,6 +242,8 @@ fun ReactiveThemeBackground(
 
     val mint = SonoraMintAccent
     val indigo = SonoraIndigoBadge
+    val wavePath = remember { Path() }
+    val sweepColors = remember { ArrayList<Color>(4) }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val snap = snapshotProvider()
@@ -327,15 +336,15 @@ fun ReactiveThemeBackground(
                     center = secondCenter,
                 )
 
-                // Soft liquid ribbon wave at bottom that climbs on volume rises
-                val wavePath = Path()
+                // Soft liquid ribbon wave at bottom that climbs on volume rises (reuses Path to avoid GC churn)
+                wavePath.reset()
                 val baseY = h - lift * 0.65f
                 wavePath.moveTo(0f, h)
                 val steps = 20
+                val amp = (12.dp.toPx() + energy * 38.dp.toPx())
                 for (i in 0..steps) {
                     val fx = i.toFloat() / steps
                     val x = fx * w
-                    val amp = (12.dp.toPx() + energy * 38.dp.toPx())
                     val y = baseY + sin(fx * PI * 2.5 + p * 1.4).toFloat() * amp
                     wavePath.lineTo(x, y)
                 }
@@ -440,9 +449,14 @@ fun ReactiveThemeBackground(
 
                 // Crisp animated RGB frame border around the entire screen
                 val strokeW = (2.5.dp.toPx() + snap.beat * 2.dp.toPx())
+                sweepColors.clear()
+                sweepColors.add(rgb.primary)
+                sweepColors.add(rgb.secondary)
+                sweepColors.add(rgb.tertiary)
+                sweepColors.add(rgb.primary)
                 drawRect(
                     brush = Brush.sweepGradient(
-                        colors = listOf(rgb.primary, rgb.secondary, rgb.tertiary, rgb.primary),
+                        colors = sweepColors,
                         center = Offset(w * 0.5f, h * 0.5f),
                     ),
                     topLeft = Offset(strokeW / 2f, strokeW / 2f),

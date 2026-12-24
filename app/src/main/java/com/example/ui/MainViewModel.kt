@@ -208,6 +208,7 @@ class MainViewModel(
     )
 
     val playbackState: StateFlow<PlaybackUiState> = playbackController.playbackState
+    val playbackPositionMs: StateFlow<Long> = playbackController.playbackPositionMs
     val equalizerState: StateFlow<EqualizerState> = playbackController.equalizerState
 
     init {

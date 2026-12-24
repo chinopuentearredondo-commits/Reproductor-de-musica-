@@ -112,6 +112,8 @@ import com.example.ui.theme.SonoraBgForestTop
 import com.example.ui.theme.SonoraBgObsidian
 import com.example.ui.theme.SonoraTheme
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -186,18 +188,25 @@ class MainActivity : ComponentActivity() {
         setContent {
             val prefs by viewModel.userPreferences.collectAsStateWithLifecycle()
             SonoraTheme(style = prefs.appThemeStyle) {
-                val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+                val pipMetaFlow = remember(viewModel) {
+                    viewModel.playbackState
+                        .map { it.isPlaying to it.currentTrack?.id }
+                        .distinctUntilChanged()
+                }
+                val pipMeta by pipMetaFlow.collectAsStateWithLifecycle(initialValue = false to null)
                 val isPip by inPipMode
                 val hasOverlay by hasOverlayPermissionState
 
-                LaunchedEffect(playback.isPlaying, playback.currentTrack?.id) {
+                LaunchedEffect(pipMeta) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         updatePipParams()
                     }
                 }
 
                 if (isPip) {
-                    PipPlayerContent(playback = playback)
+                    val playback by viewModel.playbackState.collectAsStateWithLifecycle()
+                    val posMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
+                    PipPlayerContent(playback = playback.copy(positionMs = posMs))
                 } else {
                     SonoraMainRoot(
                         viewModel = viewModel,
@@ -973,6 +982,7 @@ private fun SonoraMainRoot(
                     if (playback.currentTrack != null && !playback.isInAppBubbleVisible) {
                         MiniPlayerBar(
                             playback = playback,
+                            positionMsFlow = viewModel.playbackPositionMs,
                             onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
                             onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                             onSkipNext = { viewModel.playbackController.skipNext() },
@@ -994,6 +1004,7 @@ private fun SonoraMainRoot(
                 FloatingBubbleOverlay(
                     playback = playback,
                     config = prefs.bubbleConfig,
+                    positionMsFlow = viewModel.playbackPositionMs,
                     onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
                     onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                     onSkipPrevious = { viewModel.playbackController.skipPrevious() },
@@ -1018,6 +1029,7 @@ private fun SonoraMainRoot(
             if (prefs.nowPlayingStyle == NowPlayingStyle.COMPACT_WAVE) {
                 NowPlayingWaveLayout(
                     playback = playback,
+                    positionMsFlow = viewModel.playbackPositionMs,
                     backgroundConfig = prefs.backgroundConfig,
                     animatedThemeStyle = prefs.animatedThemeStyle,
                     selectedTab = selectedTab,
@@ -1063,6 +1075,7 @@ private fun SonoraMainRoot(
             } else {
                 NowPlayingScreen(
                     playback = playback,
+                    positionMsFlow = viewModel.playbackPositionMs,
                     stats = stats,
                     backgroundConfig = prefs.backgroundConfig,
                     animatedThemeStyle = prefs.animatedThemeStyle,
@@ -1261,9 +1274,10 @@ private fun SonoraMainRoot(
 
         if (dialogs.showLyricsSheet) {
             playback.currentTrack?.let { currentTrack ->
+                val lyricsPositionMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
                 LyricsBottomSheet(
                     track = currentTrack,
-                    positionMs = playback.positionMs,
+                    positionMs = lyricsPositionMs,
                     externalLyrics = externalImportedLyrics,
                     onConsumeExternalLyrics = { externalImportedLyrics = null },
                     onSeekTo = { viewModel.playbackController.seekTo(it) },
@@ -1312,8 +1326,9 @@ private fun SonoraMainRoot(
         }
 
         if (showBubbleCustomizer) {
+            val bubblePosMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
             val progress = if (playback.durationMs > 0L) {
-                (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+                (bubblePosMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
             } else 0.65f
             BubbleCustomizerBottomSheet(
                 config = prefs.bubbleConfig,

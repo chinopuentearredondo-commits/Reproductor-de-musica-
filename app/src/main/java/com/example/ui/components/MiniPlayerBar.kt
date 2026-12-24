@@ -39,9 +39,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.PlaybackUiState
 import com.example.data.ThumbnailStyle
+import kotlinx.coroutines.flow.StateFlow
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCardActive
@@ -57,13 +59,10 @@ fun MiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
+    positionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier,
 ) {
     val track = playback.currentTrack ?: return
-    val progress = if (playback.durationMs > 0L) {
-        (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-    } else 0f
-
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
     Surface(
@@ -158,15 +157,37 @@ fun MiniPlayerBar(
                 }
             }
 
-            // Sleek hairline progress bar across bottom edge
-            LinearProgressIndicator(
-                progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.5.dp),
-                color = SonoraMintAccent,
-                trackColor = SonoraSurfacePill,
+            // Sleek hairline progress bar isolated so 500ms ticks never recompose title/art
+            MiniPlayerProgressBar(
+                positionMsFlow = positionMsFlow,
+                fallbackPositionMs = playback.positionMs,
+                durationMs = playback.durationMs,
             )
         }
     }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    positionMsFlow: StateFlow<Long>?,
+    fallbackPositionMs: Long,
+    durationMs: Long,
+) {
+    val posMs = if (positionMsFlow != null) {
+        val state by positionMsFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        fallbackPositionMs
+    }
+    val progress = if (durationMs > 0L) {
+        (posMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.5.dp),
+        color = SonoraMintAccent,
+        trackColor = SonoraSurfacePill,
+    )
 }

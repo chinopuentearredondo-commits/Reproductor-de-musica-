@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -76,6 +80,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import com.example.R
 import com.example.data.AnimatedThemeStyle
 import com.example.data.BackgroundConfig
@@ -127,11 +133,11 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onSetRating: (String, Int) -> Unit,
+    positionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier,
 ) {
     val track = playback.currentTrack ?: return
     val duration = playback.durationMs.coerceAtLeast(1L)
-    val progress = (playback.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
@@ -144,10 +150,18 @@ fun NowPlayingScreen(
     val uiReactiveState = rememberThrottledReactiveSnapshot(
         source = reactiveState,
         style = animatedThemeStyle,
+        isPlaying = playback.isPlaying,
     )
     val reactiveSnap = uiReactiveState.value
     val rgb = remember(animatedThemeStyle, reactiveSnap) {
         buildRgbMenuPalette(animatedThemeStyle, reactiveSnap)
+    }
+    val rgbBorderBrush = remember(rgb) {
+        if (rgb.isActive) {
+            Brush.linearGradient(listOf(rgb.primary, rgb.secondary, rgb.tertiary))
+        } else {
+            null
+        }
     }
 
     Box(
@@ -342,10 +356,10 @@ fun NowPlayingScreen(
                                 spotColor = if (rgb.isActive) rgb.secondary else SonoraMintAccent,
                             )
                             .then(
-                                if (rgb.isActive) {
+                                if (rgbBorderBrush != null) {
                                     Modifier.border(
                                         width = 2.5.dp,
-                                        brush = Brush.linearGradient(listOf(rgb.primary, rgb.secondary, rgb.tertiary)),
+                                        brush = rgbBorderBrush,
                                         shape = RoundedCornerShape(34.dp),
                                     )
                                 } else Modifier,
@@ -427,34 +441,14 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Seekbar
-            Slider(
-                value = progress,
-                onValueChange = { onSeekTo((it * duration).toLong()) },
-                colors = SliderDefaults.colors(
-                    thumbColor = SonoraMintAccent,
-                    activeTrackColor = SonoraMintAccent,
-                    inactiveTrackColor = SonoraSurfacePill,
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("now_playing_slider"),
+            // Isolated seekbar + timestamps so 500ms ticks don't recompose artwork or controls
+            ClassicSeekSection(
+                positionMsFlow = positionMsFlow,
+                fallbackPositionMs = playback.positionMs,
+                durationMs = duration,
+                displayDurationMs = playback.durationMs,
+                onSeekTo = onSeekTo,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = formatDurationMs(playback.positionMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = SonoraTextSecondary,
-                )
-                Text(
-                    text = formatDurationMs(playback.durationMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = SonoraTextSecondary,
-                )
-            }
 
             Spacer(modifier = Modifier.height(16.dp))
 
@@ -600,42 +594,99 @@ fun NowPlayingScreen(
 }
 
 @Composable
+private fun ClassicSeekSection(
+    positionMsFlow: StateFlow<Long>?,
+    fallbackPositionMs: Long,
+    durationMs: Long,
+    displayDurationMs: Long,
+    onSeekTo: (Long) -> Unit,
+) {
+    val positionMs = if (positionMsFlow != null) {
+        val state by positionMsFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        fallbackPositionMs
+    }
+    val progress = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    Slider(
+        value = progress,
+        onValueChange = { onSeekTo((it * durationMs).toLong()) },
+        colors = SliderDefaults.colors(
+            thumbColor = SonoraMintAccent,
+            activeTrackColor = SonoraMintAccent,
+            inactiveTrackColor = SonoraSurfacePill,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("now_playing_slider"),
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = formatDurationMs(positionMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = SonoraTextSecondary,
+        )
+        Text(
+            text = formatDurationMs(displayDurationMs),
+            style = MaterialTheme.typography.labelMedium,
+            color = SonoraTextSecondary,
+        )
+    }
+}
+
+@Composable
 private fun NowPlayingWaveStrip(isPlaying: Boolean) {
-    val phase = if (isPlaying) {
+    val phaseState = if (isPlaying) {
         val infinite = rememberInfiniteTransition(label = "wave")
-        val anim by infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
             label = "p",
         )
-        anim
     } else {
-        0f
+        null
     }
-    Row(
+    val barColor = remember(isPlaying) {
+        if (isPlaying) SonoraMintAccent.copy(alpha = 0.65f) else SonoraSurfacePill
+    }
+    val baseFactors = remember {
+        FloatArray(24) { i -> ((i * 37) % 100) / 100f }
+    }
+
+    // Single GPU Canvas draw pass: eliminates 24x per-frame Box measure/layout recalculations
+    Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(22.dp)
             .padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
     ) {
         val count = 24
+        val barW = 3.dp.toPx()
+        val minH = 3.dp.toPx()
+        val maxH = 18.dp.toPx().coerceAtMost(size.height)
+        val centerY = size.height / 2f
+        val corner = CornerRadius(barW / 2f, barW / 2f)
+        val step = if (count > 1) (size.width - barW) / (count - 1) else 0f
+        val phase = phaseState?.value ?: 0f
+
         for (i in 0 until count) {
-            val base = ((i * 37) % 100) / 100f
+            val base = baseFactors[i]
             val animated = if (isPlaying) {
                 val shift = ((i % 4) * 0.25f + phase) % 1f
-                0.2f + 0.8f * kotlin.math.abs(shift - 0.5f) * 2f * (0.4f + base * 0.6f)
+                0.2f + 0.8f * abs(shift - 0.5f) * 2f * (0.4f + base * 0.6f)
             } else {
                 0.2f + base * 0.25f
             }
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height((18f * animated).dp.coerceAtLeast(3.dp))
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(if (isPlaying) SonoraMintAccent.copy(alpha = 0.65f) else SonoraSurfacePill),
+            val bh = (maxH * animated).coerceAtLeast(minH)
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(i * step, centerY - bh / 2f),
+                size = Size(barW, bh),
+                cornerRadius = corner,
             )
         }
     }

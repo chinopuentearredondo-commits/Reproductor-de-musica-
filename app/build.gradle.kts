@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.sonoraplayer.kqzmvp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 24
-    versionName = "24.0"
+    versionCode = 25
+    versionName = "25.0"
     System.getenv("CI_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
     System.getenv("CI_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
     val ciGithubRepo = System.getenv("CI_GITHUB_REPO")?.trim()?.replace("\"", "").orEmpty()

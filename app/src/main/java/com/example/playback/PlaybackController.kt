@@ -48,6 +48,10 @@ class PlaybackController(
     private val _playbackState = MutableStateFlow(PlaybackUiState())
     val playbackState: StateFlow<PlaybackUiState> = _playbackState.asStateFlow()
 
+    // Dedicated high-frequency clock stream so 500ms position ticks don't recompose unrelated screens
+    private val _playbackPositionMs = MutableStateFlow(0L)
+    val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
+
     private val _sessionListenedMs = MutableStateFlow(0L)
     val sessionListenedMs: StateFlow<Long> = _sessionListenedMs.asStateFlow()
 
@@ -205,13 +209,17 @@ class PlaybackController(
                 }
                 lastAccumulatedTickMs = now
 
+                _playbackPositionMs.value = pos
+
                 if (isAppInForeground) {
-                    _playbackState.update { state ->
-                        state.copy(
-                            isPlaying = true,
-                            positionMs = pos,
-                            durationMs = dur,
-                        )
+                    val cur = _playbackState.value
+                    if (!cur.isPlaying || cur.durationMs != dur) {
+                        _playbackState.update { state ->
+                            state.copy(
+                                isPlaying = true,
+                                durationMs = dur,
+                            )
+                        }
                     }
                 }
 
@@ -247,13 +255,15 @@ class PlaybackController(
             Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
             else -> RepeatModeState.OFF
         }
+        val pos = controller.currentPosition.coerceAtLeast(0L)
+        _playbackPositionMs.value = pos
         _playbackState.update { state ->
             state.copy(
                 currentTrack = track,
                 queue = if (state.queue === currentQueue) state.queue else currentQueue,
                 currentIndex = index,
                 isPlaying = controller.isPlaying,
-                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                positionMs = pos,
                 durationMs = dur,
                 shuffleEnabled = controller.shuffleModeEnabled,
                 repeatMode = repeat,
@@ -358,8 +368,10 @@ class PlaybackController(
     }
 
     fun seekTo(positionMs: Long) {
-        mediaController?.seekTo(positionMs.coerceAtLeast(0L))
-        _playbackState.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val clamped = positionMs.coerceAtLeast(0L)
+        mediaController?.seekTo(clamped)
+        _playbackPositionMs.value = clamped
+        _playbackState.update { it.copy(positionMs = clamped) }
     }
 
     fun toggleShuffle() {

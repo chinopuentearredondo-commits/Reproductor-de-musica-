@@ -213,7 +213,7 @@ fun QueuePlaylistsScreen(
         }
 
         if (playlists.isNotEmpty()) {
-            items(playlists, key = { it.id }) { pl ->
+            items(playlists, key = { it.id }, contentType = { "playlist_card" }) { pl ->
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = SonoraSurfaceCard,
@@ -315,7 +315,11 @@ fun QueuePlaylistsScreen(
                 }
             }
         } else {
-            itemsIndexed(playback.queue, key = { idx, t -> "${t.id}_$idx" }) { index, track ->
+            itemsIndexed(
+                items = playback.queue,
+                key = { idx, t -> "${t.id}_$idx" },
+                contentType = { _, _ -> "queue_row" },
+            ) { index, track ->
                 val isCurrent = index == playback.currentIndex
                 QueueRow(
                     track = track,

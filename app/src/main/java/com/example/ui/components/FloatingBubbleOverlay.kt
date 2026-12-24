@@ -55,9 +55,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AudioTrack
 import com.example.data.BubbleRingColor
 import com.example.data.FloatingBubbleConfig
+import kotlinx.coroutines.flow.StateFlow
 import com.example.data.PlaybackUiState
 import com.example.data.ThumbnailStyle
 import com.example.ui.theme.SonoraMintAccent
@@ -180,6 +182,7 @@ fun FloatingBubbleOverlay(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     onDismiss: () -> Unit,
+    positionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier,
 ) {
     val visible = playback.isInAppBubbleVisible && playback.currentTrack != null
@@ -191,9 +194,6 @@ fun FloatingBubbleOverlay(
         modifier = modifier.fillMaxSize(),
     ) {
         val track = playback.currentTrack ?: return@AnimatedVisibility
-        val progress = if (playback.durationMs > 0L) {
-            (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
-        } else 0f
 
         var expanded by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
@@ -278,10 +278,19 @@ fun FloatingBubbleOverlay(
                         }
                         .clickable { expanded = !expanded },
                 ) {
+                    val bubblePosMs = if (positionMsFlow != null) {
+                        val state by positionMsFlow.collectAsStateWithLifecycle()
+                        state
+                    } else {
+                        playback.positionMs
+                    }
+                    val bubbleProgress = if (playback.durationMs > 0L) {
+                        (bubblePosMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
                     CircularSpinningBubble(
                         track = track,
                         isPlaying = playback.isPlaying,
-                        progress = progress,
+                        progress = bubbleProgress,
                         config = config,
                     )
                 }

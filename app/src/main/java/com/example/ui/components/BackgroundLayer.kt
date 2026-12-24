@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -30,7 +31,7 @@ import java.io.File
 /**
  * Shared atmospheric background renderer for both the main scaffold and NowPlayingScreen.
  * Supports theme gradient, bundled preset wallpapers, or user-picked gallery photo
- * with customizable dim scrim and optional blur (API 31+).
+ * with customizable dim scrim and GPU-isolated optional blur (API 31+).
  */
 @Composable
 fun SonoraBackgroundLayer(
@@ -45,25 +46,41 @@ fun SonoraBackgroundLayer(
         }
     }
 
-    val effectiveBlurModifier = if (!lowPowerMode && config.blurDp > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.blur(config.blurDp.dp)
-    } else {
-        Modifier
+    val baseBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.0f to SonoraBgForestTop,
+                0.32f to SonoraBgForestMid,
+                0.72f to SonoraBgObsidian,
+                1.0f to SonoraBgObsidian,
+            ),
+        )
+    }
+
+    val useBlur = !lowPowerMode && config.blurDp > 0.5f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val effectiveBlurModifier = remember(useBlur, config.blurDp) {
+        if (useBlur) {
+            Modifier
+                .graphicsLayer()
+                .blur(config.blurDp.dp)
+        } else {
+            Modifier.graphicsLayer()
+        }
+    }
+
+    val customImageRequest = remember(context, customFile) {
+        customFile?.let { file ->
+            ImageRequest.Builder(context)
+                .data(file)
+                .crossfade(true)
+                .build()
+        }
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.0f to SonoraBgForestTop,
-                        0.32f to SonoraBgForestMid,
-                        0.72f to SonoraBgObsidian,
-                        1.0f to SonoraBgObsidian,
-                    ),
-                ),
-            ),
+            .background(baseBrush),
     ) {
         val presetRes = when (config.preset) {
             BackgroundPreset.NEBULA -> R.drawable.img_bg_preset_nebula
@@ -72,7 +89,7 @@ fun SonoraBackgroundLayer(
             BackgroundPreset.NONE, BackgroundPreset.CUSTOM -> null
         }
 
-        val showCustom = config.preset == BackgroundPreset.CUSTOM && customFile != null
+        val showCustom = config.preset == BackgroundPreset.CUSTOM && customImageRequest != null
         val hasImage = presetRes != null || showCustom
 
         if (presetRes != null) {
@@ -86,10 +103,7 @@ fun SonoraBackgroundLayer(
             )
         } else if (showCustom) {
             AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(customFile)
-                    .crossfade(true)
-                    .build(),
+                model = customImageRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -107,18 +121,19 @@ fun SonoraBackgroundLayer(
                 0f
             }
             val finalAlpha = (dim + legacySoften).coerceIn(0.08f, 0.94f)
+            val dimBrush = remember(finalAlpha) {
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to SonoraBgObsidian.copy(alpha = (finalAlpha * 0.85f).coerceIn(0.06f, 0.95f)),
+                        0.55f to Color.Black.copy(alpha = (finalAlpha * 0.78f).coerceIn(0.06f, 0.92f)),
+                        1.0f to SonoraBgObsidian.copy(alpha = (finalAlpha * 1.08f).coerceIn(0.12f, 0.96f)),
+                    ),
+                )
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colorStops = arrayOf(
-                                0.0f to SonoraBgObsidian.copy(alpha = (finalAlpha * 0.85f).coerceIn(0.06f, 0.95f)),
-                                0.55f to Color.Black.copy(alpha = (finalAlpha * 0.78f).coerceIn(0.06f, 0.92f)),
-                                1.0f to SonoraBgObsidian.copy(alpha = (finalAlpha * 1.08f).coerceIn(0.12f, 0.96f)),
-                            ),
-                        ),
-                    ),
+                    .background(dimBrush),
             )
         }
     }
