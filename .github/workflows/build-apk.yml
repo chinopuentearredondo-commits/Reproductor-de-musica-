@@ -56,7 +56,7 @@ jobs:
         run: |
           BASE_VERSION_CODE="$(grep -oE '^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle.kts | head -n 1 | grep -oE '[0-9]+' || true)"
           if [ -z "$BASE_VERSION_CODE" ]; then
-            BASE_VERSION_CODE=24
+            BASE_VERSION_CODE=26
           fi
           VERSION_CODE=$((BASE_VERSION_CODE + GITHUB_RUN_NUMBER))
           VERSION_NAME="${BASE_VERSION_CODE}.${GITHUB_RUN_NUMBER}"
@@ -74,18 +74,27 @@ jobs:
           if [ -z "$MISSING" ]; then
             echo "build_mode=release" >> "$GITHUB_OUTPUT"
             echo "Modo Release detectado: se firmará con la llave permanente de GitHub Secrets."
+          elif [ -f "debug.keystore.base64" ]; then
+            echo "build_mode=debug_fixed" >> "$GITHUB_OUTPUT"
+            echo "::notice::Usando llave fija debug.keystore.base64 del repositorio (agrega Secrets de Release para máxima fluidez)."
           else
             echo "missing_secrets=${MISSING# }" >> "$GITHUB_OUTPUT"
-            echo "build_mode=debug_fixed" >> "$GITHUB_OUTPUT"
-            echo "::warning::Tu app está completa (no falta ningún archivo). Solo faltan los Secrets de firma Release:${MISSING} en Settings → Secrets and variables → Actions."
+            echo "build_mode=debug_auto" >> "$GITHUB_OUTPUT"
+            echo "::notice::Sin Secrets de Release configurados: se usará firma automática cacheada para publicar el APK sin bloqueos."
           fi
 
-      - name: Preparar y validar keystore permanente
+      - name: Restaurar llave automática en caché (si faltan Secrets)
+        if: steps.meta.outputs.build_mode == 'debug_auto'
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/music3000-auto-keystore/debug.keystore
+          key: music3000-auto-keystore-v1
+
+      - name: Preparar y validar keystore de firma
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           BUILD_MODE: ${{ steps.meta.outputs.build_mode }}
-          MISSING_SECRETS: ${{ steps.meta.outputs.missing_secrets }}
         run: |
           if [ "$BUILD_MODE" = "release" ]; then
             printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 -d > "${GITHUB_WORKSPACE}/my-upload-key.jks" || {
@@ -105,30 +114,35 @@ jobs:
               exit 1
             }
             echo "Llave Release validada en my-upload-key.jks (alias 'upload' confirmado)."
-          else
-            if [ ! -f "debug.keystore.base64" ]; then
-              {
-                echo "## ℹ️ Tu app está completa — solo faltan tus 3 Secrets de firma"
-                echo ""
-                echo "**No falta ningún archivo del código de Music 3000.** Para compilar y firmar el APK en modo **Release**, agrega estos Secrets en **Settings → Secrets and variables → Actions → New repository secret**:"
-                echo "- \`${MISSING_SECRETS}\`"
-                echo ""
-                echo "Guía paso a paso (opción **celular Android con Termux** o **PC**) en \`docs/ACTUALIZACIONES_GITHUB.md\`:"
-                echo "1. \`UPLOAD_KEYSTORE_BASE64\` — contenido Base64 de tu \`my-upload-key.jks\` (creado con \`-alias upload\`)."
-                echo "2. \`STORE_PASSWORD\` — contraseña del almacén."
-                echo "3. \`KEY_PASSWORD\` — contraseña del alias \`upload\`."
-                echo ""
-                echo "> Cuando los guardes, pulsa **Re-run all jobs** y GitHub publicará tu APK **Release** optimizado y mucho más fluido."
-              } >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::Tu app está completa (no falta ningún archivo de código). Solo agrega los Secrets de firma (${MISSING_SECRETS}) en GitHub y pulsa Re-run all jobs."
-              exit 1
-            fi
-            tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore
-            keytool -list -keystore debug.keystore -storepass android >/dev/null || {
+          elif [ "$BUILD_MODE" = "debug_fixed" ]; then
+            tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > "${GITHUB_WORKSPACE}/debug.keystore"
+            keytool -list -keystore "${GITHUB_WORKSPACE}/debug.keystore" -storepass android >/dev/null || {
               echo "::error::El archivo debug.keystore.base64 no pudo decodificarse correctamente."
               exit 1
             }
             echo "Llave fija validada desde debug.keystore.base64"
+          else
+            AUTO_DIR="${RUNNER_TEMP}/music3000-auto-keystore"
+            AUTO_KS="${AUTO_DIR}/debug.keystore"
+            mkdir -p "$AUTO_DIR"
+            if [ ! -s "$AUTO_KS" ]; then
+              echo "Generando llave automática inicial en caché..."
+              keytool -genkeypair -v -storetype PKCS12 \
+                -keystore "$AUTO_KS" \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US" >/dev/null
+            else
+              echo "Reutilizando llave automática desde caché de GitHub Actions."
+            fi
+            cp "$AUTO_KS" "${GITHUB_WORKSPACE}/debug.keystore"
+            keytool -list -keystore "${GITHUB_WORKSPACE}/debug.keystore" -storepass android >/dev/null || {
+              echo "::error::No se pudo validar la llave automática."
+              exit 1
+            }
+            echo "Llave automática validada en debug.keystore"
           fi
 
       - name: Compilar APK (Android 7.0+)
@@ -196,14 +210,14 @@ jobs:
             echo '```'
             if [ "$BUILD_MODE" != "release" ]; then
               echo ""
-              echo "> **Recomendado para evitar alertas de Play Protect**: configura \`UPLOAD_KEYSTORE_BASE64\`, \`STORE_PASSWORD\` y \`KEY_PASSWORD\` en *Settings → Secrets and variables → Actions* (consulta \`docs/ACTUALIZACIONES_GITHUB.md\`)."
+              echo "> **Opcional (firma permanente Release)**: este APK se publicó con firma automática cacheada para que no tengas que configurar nada. Si algún día agregas \`UPLOAD_KEYSTORE_BASE64\`, \`STORE_PASSWORD\` y \`KEY_PASSWORD\` en *Settings → Secrets and variables → Actions*, GitHub cambiará automáticamente a modo **Release** (consulta \`docs/ACTUALIZACIONES_GITHUB.md\`)."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Limpiar llaves temporales
         if: always()
         run: |
-          rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" debug.keystore
+          rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" "${GITHUB_WORKSPACE}/debug.keystore"
 
       - name: Publicar APK en Actions Artifacts
         uses: actions/upload-artifact@v6
@@ -226,8 +240,10 @@ jobs:
           BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
           if [ "$BUILD_MODE" = "release" ]; then
             MODE_LABEL="Release optimizado y firmado (ART AOT, sin modo depuración)"
+          elif [ "$BUILD_MODE" = "debug_fixed" ]; then
+            MODE_LABEL="Firma fija temporal desde debug.keystore.base64 (agrega Secrets de Release para máxima fluidez)"
           else
-            MODE_LABEL="Firma fija temporal desde debug.keystore.base64 (agrega Secrets de Release para máxima fluidez y menos alertas de Play Protect)"
+            MODE_LABEL="Firma automática cacheada (listo para instalar; agrega Secrets de Release cuando quieras firma permanente)"
           fi
           NOTES="$(printf '%s\n' \
             "Actualización automática de **Music 3000 v${VERSION_NAME}** (código \`${VERSION_CODE}\`)." \
