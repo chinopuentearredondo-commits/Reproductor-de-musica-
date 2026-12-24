@@ -18,17 +18,17 @@ jobs:
 
     steps:
       - name: Descargar repositorio
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Configurar Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
           cache: 'gradle'
 
       - name: Configurar Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools build-tools;36.0.0'
 
@@ -77,7 +77,7 @@ jobs:
           else
             echo "missing_secrets=${MISSING# }" >> "$GITHUB_OUTPUT"
             echo "build_mode=debug_fixed" >> "$GITHUB_OUTPUT"
-            echo "::warning::Faltan Secrets de Release:${MISSING}. Configúralos en Settings → Secrets and variables → Actions para compilar APK Release optimizado."
+            echo "::warning::Tu app está completa (no falta ningún archivo). Solo faltan los Secrets de firma Release:${MISSING} en Settings → Secrets and variables → Actions."
           fi
 
       - name: Preparar y validar keystore permanente
@@ -108,19 +108,19 @@ jobs:
           else
             if [ ! -f "debug.keystore.base64" ]; then
               {
-                echo "## ⚠️ Faltan Secrets de Release para compilar Music 3000"
+                echo "## ℹ️ Tu app está completa — solo faltan tus 3 Secrets de firma"
                 echo ""
-                echo "Faltan estos Secrets en **Settings → Secrets and variables → Actions → New repository secret**:"
+                echo "**No falta ningún archivo del código de Music 3000.** Para compilar y firmar el APK en modo **Release**, agrega estos Secrets en **Settings → Secrets and variables → Actions → New repository secret**:"
                 echo "- \`${MISSING_SECRETS}\`"
                 echo ""
-                echo "Sigue la guía paso a paso (opción **celular Android con Termux** o **PC**) en \`docs/ACTUALIZACIONES_GITHUB.md\`:"
+                echo "Guía paso a paso (opción **celular Android con Termux** o **PC**) en \`docs/ACTUALIZACIONES_GITHUB.md\`:"
                 echo "1. \`UPLOAD_KEYSTORE_BASE64\` — contenido Base64 de tu \`my-upload-key.jks\` (creado con \`-alias upload\`)."
                 echo "2. \`STORE_PASSWORD\` — contraseña del almacén."
                 echo "3. \`KEY_PASSWORD\` — contraseña del alias \`upload\`."
                 echo ""
-                echo "> Cuando los agregues, pulsa **Re-run all jobs** y GitHub publicará tu APK **Release** optimizado y mucho más fluido."
+                echo "> Cuando los guardes, pulsa **Re-run all jobs** y GitHub publicará tu APK **Release** optimizado y mucho más fluido."
               } >> "$GITHUB_STEP_SUMMARY"
-              echo "::error::Faltan Secrets de Release (${MISSING_SECRETS}) y debug.keystore.base64 no está en el repo. Agrega los 3 Secrets siguiendo docs/ACTUALIZACIONES_GITHUB.md y vuelve a ejecutar."
+              echo "::error::Tu app está completa (no falta ningún archivo de código). Solo agrega los Secrets de firma (${MISSING_SECRETS}) en GitHub y pulsa Re-run all jobs."
               exit 1
             fi
             tr -d '\r\n\t ' < debug.keystore.base64 | base64 -d > debug.keystore
@@ -206,7 +206,7 @@ jobs:
           rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks" debug.keystore
 
       - name: Publicar APK en Actions Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: Music-3000-Android-APK
           path: |
