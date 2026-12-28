@@ -10,10 +10,15 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +74,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -91,6 +97,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -176,7 +183,10 @@ fun NowPlayingWaveLayout(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
     val dragOffset = remember { Animatable(0f) }
+    val dismissOffsetY = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
 
     // Full 60-120Hz state read strictly inside Canvas & graphicsLayer lambdas (zero full-screen recomposition!)
@@ -343,6 +353,14 @@ fun NowPlayingWaveLayout(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dismissOffsetY.value
+                val dismissProgress = (dismissOffsetY.value / (dismissThresholdPx * 2.5f)).coerceIn(0f, 1f)
+                alpha = 1f - dismissProgress * 0.25f
+                val s = 1f - dismissProgress * 0.04f
+                scaleX = s
+                scaleY = s
+            }
             .pointerInput(Unit) {
                 detectTapGestures { /* absorb stray taps */ }
             },
@@ -436,50 +454,27 @@ fun NowPlayingWaveLayout(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.35f))
+            Spacer(modifier = Modifier.height(4.dp))
 
-            // Wide Landscape Rounded Album Cover
-            // Swipe LEFT = next track | Swipe RIGHT = previous track
+            // Large Square Poweramp-style Album Cover with corner-overlaid Like/Dislike & More menu
+            // Dual-axis gesture on cover ONLY:
+            //   - Horizontal drag -> Previous / Next track
+            //   - Vertical downward drag -> Smoothly dismiss back to song menu
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .pointerInput(track.id, swipeThresholdPx) {
-                        detectHorizontalDragGestures(
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                scope.launch {
-                                    dragOffset.snapTo((dragOffset.value + dragAmount).coerceIn(-280f, 280f))
-                                }
-                            },
-                            onDragEnd = {
-                                val finalDrag = dragOffset.value
-                                when {
-                                    finalDrag < -swipeThresholdPx -> onNext()
-                                    finalDrag > swipeThresholdPx -> onPrevious()
-                                }
-                                scope.launch {
-                                    dragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                }
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    dragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                }
-                            },
-                        )
-                    }
-                    .testTag("wave_cover_swipe_area"),
+                    .weight(1f)
+                    .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(1.58f)
+                        .aspectRatio(1f, matchHeightConstraintsFirst = false)
                         .graphicsLayer {
                             val snap = reactiveState.value
                             val bassScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !snap.isSilent) {
-                                1f + snap.beat * 0.022f
+                                1f + snap.beat * 0.020f
                             } else 1f
                             translationX = dragOffset.value * 0.48f
                             rotationZ = (dragOffset.value / 180f) * 2.0f
@@ -487,7 +482,7 @@ fun NowPlayingWaveLayout(
                             scaleY = bassScale
                         }
                         .shadow(
-                            elevation = 18.dp,
+                            elevation = 20.dp,
                             shape = RoundedCornerShape(24.dp),
                             ambientColor = if (rgb.isActive) rgb.primary else Color.Black,
                             spotColor = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
@@ -503,191 +498,282 @@ fun NowPlayingWaveLayout(
                         )
                         .clip(RoundedCornerShape(24.dp)),
                 ) {
-                    AlbumArtThumbnail(
-                        track = track,
-                        style = ThumbnailStyle.SQUARE,
-                        width = 400.dp,
-                        height = 260.dp,
+                    // Dedicated gesture surface behind corner buttons so button taps never trigger drags
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(24.dp)),
-                    )
-                }
-
-                val indicatorAlpha = (abs(dragOffset.value) / swipeThresholdPx).coerceIn(0f, 1f)
-                if (dragOffset.value < -12f) {
-                    // Dragging LEFT -> advance to NEXT track
-                    Surface(
-                        shape = CircleShape,
-                        color = SonoraSurfacePill.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 12.dp)
-                            .alpha(indicatorAlpha),
+                            .pointerInput(track.id, swipeThresholdPx, dismissThresholdPx) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = true)
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var axis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical down
+                                    val slopChange = awaitTouchSlopOrCancellation(down.id) { change, over ->
+                                        totalDx += over.x
+                                        totalDy += over.y
+                                        if (abs(over.x) >= abs(over.y)) {
+                                            axis = 1
+                                            change.consume()
+                                        } else if (over.y > 0f) {
+                                            axis = 2
+                                            change.consume()
+                                        }
+                                    }
+                                    if (slopChange != null && axis != 0) {
+                                        if (axis == 1) {
+                                            scope.launch {
+                                                dragOffset.snapTo(totalDx.coerceIn(-280f, 280f))
+                                            }
+                                        } else if (axis == 2) {
+                                            scope.launch {
+                                                dismissOffsetY.snapTo(totalDy.coerceAtLeast(0f))
+                                            }
+                                        }
+                                        var pointerId = slopChange.id
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                            if (!change.pressed) break
+                                            val delta = change.positionChange()
+                                            if (axis == 1) {
+                                                totalDx += delta.x
+                                                change.consume()
+                                                val target = totalDx.coerceIn(-280f, 280f)
+                                                scope.launch { dragOffset.snapTo(target) }
+                                            } else if (axis == 2) {
+                                                totalDy = (totalDy + delta.y).coerceAtLeast(0f)
+                                                change.consume()
+                                                val target = totalDy.coerceAtMost(720f)
+                                                scope.launch { dismissOffsetY.snapTo(target) }
+                                            }
+                                        }
+                                        if (axis == 1) {
+                                            when {
+                                                totalDx < -swipeThresholdPx -> onNext()
+                                                totalDx > swipeThresholdPx -> onPrevious()
+                                            }
+                                            scope.launch {
+                                                dragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                            }
+                                        } else if (axis == 2 && !isDismissing) {
+                                            if (totalDy > dismissThresholdPx) {
+                                                isDismissing = true
+                                                scope.launch {
+                                                    dismissOffsetY.animateTo(
+                                                        targetValue = 900f,
+                                                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
+                                                    )
+                                                    onClose()
+                                                    dismissOffsetY.snapTo(0f)
+                                                    isDismissing = false
+                                                }
+                                            } else {
+                                                scope.launch {
+                                                    dismissOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .testTag("wave_cover_swipe_area"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Siguiente",
-                            tint = accentColor,
-                            modifier = Modifier.padding(10.dp).size(26.dp),
+                        AlbumArtThumbnail(
+                            track = track,
+                            style = ThumbnailStyle.SQUARE,
+                            width = 512.dp,
+                            height = 512.dp,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(24.dp)),
                         )
-                    }
-                } else if (dragOffset.value > 12f) {
-                    // Dragging RIGHT -> return to PREVIOUS track
-                    Surface(
-                        shape = CircleShape,
-                        color = SonoraSurfacePill.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 12.dp)
-                            .alpha(indicatorAlpha),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Anterior",
-                            tint = accentColor,
-                            modifier = Modifier.padding(10.dp).size(26.dp),
-                        )
-                    }
-                }
-            }
 
-            Spacer(modifier = Modifier.weight(0.32f))
-
-            // Row 1 below cover: Like / Dislike pill group + Overflow menu
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = SonoraSurfacePill.copy(alpha = 0.58f),
-                    border = BorderStroke(if (rgb.isActive) 1.3.dp else 1.dp, pillBorderColor),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(
-                            onClick = { onSetRating(track.id, if (liked) 0 else 5) },
-                            modifier = Modifier.testTag("wave_like_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
-                                contentDescription = "Me gusta",
-                                tint = if (liked) accentColor else SonoraTextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                        // Subtle bottom gradient scrim so overlaid corner pills stay crisp on bright covers
                         Box(
                             modifier = Modifier
-                                .width(1.dp)
-                                .height(22.dp)
-                                .background(pillBorderColor),
+                                .fillMaxWidth()
+                                .height(84.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.42f)),
+                                    ),
+                                ),
                         )
-                        IconButton(
-                            onClick = { onSetRating(track.id, if (disliked) 0 else 1) },
-                            modifier = Modifier.testTag("wave_dislike_button"),
-                        ) {
-                            Icon(
-                                imageVector = if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
-                                contentDescription = "No me gusta",
-                                tint = if (disliked) secondaryAccent else SonoraTextPrimary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
                     }
-                }
 
-                Box {
+                    // Bottom-left overlaid Like / Dislike pill (matches reference screenshot)
                     Surface(
                         shape = CircleShape,
-                        color = SonoraSurfacePill.copy(alpha = 0.58f),
-                        border = BorderStroke(if (rgb.isActive) 1.3.dp else 1.dp, pillBorderColor),
+                        color = Color.Black.copy(alpha = 0.46f),
+                        border = BorderStroke(if (rgb.isActive) 1.3.dp else 1.dp, Color.White.copy(alpha = 0.24f)),
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 8.dp, bottom = 8.dp),
                     ) {
-                        IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier.testTag("wave_more_button"),
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { onSetRating(track.id, if (liked) 0 else 5) },
+                                modifier = Modifier.testTag("wave_like_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (liked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp,
+                                    contentDescription = "Me gusta",
+                                    tint = if (liked) accentColor else Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(22.dp)
+                                    .background(Color.White.copy(alpha = 0.28f)),
+                            )
+                            IconButton(
+                                onClick = { onSetRating(track.id, if (disliked) 0 else 1) },
+                                modifier = Modifier.testTag("wave_dislike_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (disliked) Icons.Rounded.ThumbDown else Icons.Outlined.ThumbDown,
+                                    contentDescription = "No me gusta",
+                                    tint = if (disliked) secondaryAccent else Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom-right overlaid overflow menu button
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 8.dp, bottom = 8.dp),
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.46f),
+                            border = BorderStroke(if (rgb.isActive) 1.3.dp else 1.dp, Color.White.copy(alpha = 0.24f)),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.MoreVert,
-                                contentDescription = "Más opciones",
-                                tint = if (rgb.isActive) rgb.primary else SonoraTextPrimary,
-                                modifier = Modifier.size(22.dp),
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("wave_more_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = "Más opciones",
+                                    tint = if (rgb.isActive) rgb.primary else Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false },
+                            containerColor = SonoraSurfaceSheet,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Configuración", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Settings, null, tint = accentColor) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenSettings()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Letra sincronizada", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Lyrics, null, tint = accentColor) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenLyrics()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Temas animados y fondos", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.Palette, null, tint = secondaryAccent) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenThemes()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Cambiar a vista clásica", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.ViewAgenda, null, tint = accentColor) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleStyle()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Agregar a una lista", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null, tint = SonoraTextPrimary) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onAddCurrentTrackToPlaylist()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Analizar con IA", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, tint = secondaryAccent) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenAiTrackInsight()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Burbuja flotante", color = SonoraTextPrimary) },
+                                leadingIcon = { Icon(Icons.Outlined.BubbleChart, null, tint = accentColor) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onMinimizeBubble()
+                                },
                             )
                         }
                     }
 
-                    DropdownMenu(
-                        expanded = showOverflowMenu,
-                        onDismissRequest = { showOverflowMenu = false },
-                        containerColor = SonoraSurfaceSheet,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Configuración", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.Settings, null, tint = accentColor) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenSettings()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Letra sincronizada", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.Lyrics, null, tint = accentColor) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenLyrics()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Temas animados y fondos", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.Palette, null, tint = secondaryAccent) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenThemes()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Cambiar a vista clásica", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.ViewAgenda, null, tint = accentColor) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onToggleStyle()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Agregar a una lista", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.PlaylistAdd, null, tint = SonoraTextPrimary) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onAddCurrentTrackToPlaylist()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Analizar con IA", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.AutoAwesome, null, tint = secondaryAccent) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onOpenAiTrackInsight()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Burbuja flotante", color = SonoraTextPrimary) },
-                            leadingIcon = { Icon(Icons.Outlined.BubbleChart, null, tint = accentColor) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onMinimizeBubble()
-                            },
-                        )
+                    // Horizontal swipe skip indicator overlay
+                    val indicatorAlpha = (abs(dragOffset.value) / swipeThresholdPx).coerceIn(0f, 1f)
+                    if (dragOffset.value < -12f) {
+                        Surface(
+                            shape = CircleShape,
+                            color = SonoraSurfacePill.copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .padding(end = 12.dp)
+                                .alpha(indicatorAlpha),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Siguiente",
+                                tint = accentColor,
+                                modifier = Modifier.padding(10.dp).size(26.dp),
+                            )
+                        }
+                    } else if (dragOffset.value > 12f) {
+                        Surface(
+                            shape = CircleShape,
+                            color = SonoraSurfacePill.copy(alpha = 0.88f),
+                            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 12.dp)
+                                .alpha(indicatorAlpha),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = "Anterior",
+                                tint = accentColor,
+                                modifier = Modifier.padding(10.dp).size(26.dp),
+                            )
+                        }
                     }
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Track title & artist/album inside sleek left-aligned translucent pills
+            // Track title & artist/album with automatic marquee scrolling animation when too long
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -699,15 +785,26 @@ fun NowPlayingWaveLayout(
                     shape = RoundedCornerShape(12.dp),
                     color = Color.Black.copy(alpha = 0.44f),
                     border = if (rgb.isActive) BorderStroke(1.dp, rgb.primary.copy(alpha = 0.55f)) else null,
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = SonoraTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
+                    key(track.id) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = SonoraTextPrimary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1200,
+                                    repeatDelayMillis = 1800,
+                                    velocity = 36.dp,
+                                )
+                                .testTag("wave_track_title"),
+                        )
+                    }
                 }
 
                 Surface(
@@ -715,18 +812,26 @@ fun NowPlayingWaveLayout(
                     color = Color.Black.copy(alpha = 0.36f),
                     border = if (rgb.isActive) BorderStroke(1.dp, rgb.secondary.copy(alpha = 0.45f)) else null,
                 ) {
-                    Text(
-                        text = "${track.artist} — ${track.album}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (rgb.isActive) rgb.secondary.copy(alpha = 0.92f) else SonoraTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    )
+                    key(track.id) {
+                        Text(
+                            text = "${track.artist} — ${track.album}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (rgb.isActive) rgb.secondary.copy(alpha = 0.92f) else SonoraTextSecondary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1600,
+                                    repeatDelayMillis = 2000,
+                                    velocity = 30.dp,
+                                ),
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Row 2: [EQ] [Sleep Timer]   ----   [Repeat] [Shuffle]
             Row(
@@ -823,14 +928,55 @@ fun NowPlayingWaveLayout(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.42f))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Unobstructed Poweramp-style scrolling real audio waveform seekbar
+            // Poweramp-style tall scrolling waveform seekbar with 5 overlaid circular controls.
+            // Horizontal drag scrubbing works ANYWHERE across the entire box (even starting over buttons),
+            // while quick taps trigger each circular button or jump-seek on open waveform space.
+            val waveBarPitchPx = with(density) { 6.5.dp.toPx() }
+            val waveBucketCount = waveformAmplitudes?.size ?: 200
+            val totalWaveWidthPx = (waveBucketCount * waveBarPitchPx).coerceAtLeast(1f)
+            val latestSmoothPos by rememberUpdatedState(smoothPosMs)
+            val latestOnSeekTo by rememberUpdatedState(onSeekTo)
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(106.dp)
-                    .padding(horizontal = 8.dp),
+                    .height(138.dp)
+                    .padding(horizontal = 6.dp)
+                    .pointerInput(track.id, duration, totalWaveWidthPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var dragPosMs = latestSmoothPos
+                            val startChange = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                change.consume()
+                                isDraggingWaveform = true
+                            }
+                            if (startChange != null) {
+                                val initialDeltaMs = (-startChange.positionChange().x / totalWaveWidthPx) * duration
+                                dragPosMs = (dragPosMs + initialDeltaMs).coerceIn(0.0, duration.toDouble())
+                                smoothPosMs = dragPosMs
+                                var completed = false
+                                horizontalDrag(startChange.id) { change ->
+                                    val dx = change.positionChange().x
+                                    change.consume()
+                                    val deltaMs = (-dx / totalWaveWidthPx) * duration
+                                    dragPosMs = (dragPosMs + deltaMs).coerceIn(0.0, duration.toDouble())
+                                    smoothPosMs = dragPosMs
+                                    completed = true
+                                }
+                                if (completed || isDraggingWaveform) {
+                                    val clamped = dragPosMs.toLong().coerceIn(0L, duration)
+                                    val nowNanos = SystemClock.elapsedRealtimeNanos()
+                                    anchorPosMs = clamped.toDouble()
+                                    anchorTimeNanos = nowNanos
+                                    smoothPosMs = clamped.toDouble()
+                                    isDraggingWaveform = false
+                                    latestOnSeekTo(clamped)
+                                }
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 InteractiveWaveformSeekbar(
@@ -842,10 +988,6 @@ fun NowPlayingWaveLayout(
                     isPlaying = playback.isPlaying,
                     durationMs = duration,
                     isDragging = isDraggingWaveform,
-                    onDragStart = { isDraggingWaveform = true },
-                    onDragProgress = { newPosMs ->
-                        smoothPosMs = newPosMs.coerceIn(0.0, duration.toDouble())
-                    },
                     onCommitSeek = { targetMs ->
                         val clamped = targetMs.coerceIn(0L, duration)
                         val nowNanos = SystemClock.elapsedRealtimeNanos()
@@ -855,19 +997,161 @@ fun NowPlayingWaveLayout(
                         isDraggingWaveform = false
                         onSeekTo(clamped)
                     },
-                    onDragCancel = {
-                        val nowNanos = SystemClock.elapsedRealtimeNanos()
-                        anchorPosMs = playback.positionMs.toDouble()
-                        anchorTimeNanos = nowNanos
-                        smoothPosMs = playback.positionMs.toDouble()
-                        isDraggingWaveform = false
-                    },
                     modifier = Modifier.fillMaxSize(),
                 )
 
+                // Overlaid 5-button circular transport cluster (matching Poweramp reference image)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.42f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (rgb.isActive) rgb.tertiary.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val target = (smoothPosMs.toLong() - 10_000L).coerceAtLeast(0L)
+                                anchorPosMs = target.toDouble()
+                                anchorTimeNanos = SystemClock.elapsedRealtimeNanos()
+                                smoothPosMs = target.toDouble()
+                                onSeekTo(target)
+                            }
+                            .testTag("wave_rewind_10"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.FastRewind,
+                                contentDescription = "Retroceder 10 segundos",
+                                tint = if (rgb.isActive) rgb.tertiary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.68f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.92f),
+                        border = BorderStroke(
+                            if (rgb.isActive) 1.5.dp else 1.dp,
+                            if (rgb.isActive) rgb.secondary else Color.White.copy(alpha = 0.16f),
+                        ),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .shadow(10.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .clip(CircleShape)
+                            .clickable(onClick = onPrevious)
+                            .testTag("wave_prev_track"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipPrevious,
+                                contentDescription = stringResource(R.string.cd_prev_track),
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.96f),
+                        border = BorderStroke(
+                            width = if (rgb.isActive) 2.5.dp else 1.5.dp,
+                            color = if (rgb.isActive) rgb.primary else Color.White.copy(alpha = 0.22f),
+                        ),
+                        modifier = Modifier
+                            .size(78.dp)
+                            .graphicsLayer {
+                                val snap = reactiveState.value
+                                val playScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !snap.isSilent) {
+                                    1f + snap.beat * 0.055f
+                                } else 1f
+                                scaleX = playScale
+                                scaleY = playScale
+                            }
+                            .shadow(
+                                elevation = 18.dp,
+                                shape = CircleShape,
+                                ambientColor = if (rgb.isActive) accentColor else Color.Black,
+                                spotColor = if (rgb.isActive) secondaryAccent else Color.Black,
+                            )
+                            .clip(CircleShape)
+                            .clickable(onClick = onTogglePlayPause)
+                            .testTag("wave_play_pause"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.cd_play_pause),
+                                tint = if (rgb.isActive) rgb.primary else Color.White,
+                                modifier = Modifier.size(44.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.92f),
+                        border = BorderStroke(
+                            if (rgb.isActive) 1.5.dp else 1.dp,
+                            if (rgb.isActive) rgb.tertiary else Color.White.copy(alpha = 0.16f),
+                        ),
+                        modifier = Modifier
+                            .size(56.dp)
+                            .shadow(10.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .clip(CircleShape)
+                            .clickable(onClick = onNext)
+                            .testTag("wave_next_track"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = stringResource(R.string.cd_next_track),
+                                tint = Color.White,
+                                modifier = Modifier.size(30.dp),
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.42f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (rgb.isActive) rgb.secondary.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                val target = (smoothPosMs.toLong() + 10_000L).coerceAtMost(duration)
+                                anchorPosMs = target.toDouble()
+                                anchorTimeNanos = SystemClock.elapsedRealtimeNanos()
+                                smoothPosMs = target.toDouble()
+                                onSeekTo(target)
+                            }
+                            .testTag("wave_forward_10"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.FastForward,
+                                contentDescription = "Adelantar 10 segundos",
+                                tint = if (rgb.isActive) rgb.secondary.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.68f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+                }
+
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
+                    color = Color.Black.copy(alpha = 0.78f),
                     border = if (rgb.isActive) BorderStroke(1.dp, rgb.primary.copy(alpha = 0.5f)) else null,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -883,7 +1167,7 @@ fun NowPlayingWaveLayout(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = Color.Black.copy(alpha = 0.72f),
+                    color = Color.Black.copy(alpha = 0.78f),
                     border = if (rgb.isActive) BorderStroke(1.dp, rgb.secondary.copy(alpha = 0.5f)) else null,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -898,144 +1182,7 @@ fun NowPlayingWaveLayout(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // 5-button circular transport cluster right below the unobstructed waveform
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.50f),
-                    border = BorderStroke(1.dp, if (rgb.isActive) rgb.tertiary.copy(alpha = 0.6f) else SonoraSurfacePillBorder.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            val target = (smoothPosMs.toLong() - 10_000L).coerceAtLeast(0L)
-                            anchorPosMs = target.toDouble()
-                            anchorTimeNanos = SystemClock.elapsedRealtimeNanos()
-                            smoothPosMs = target.toDouble()
-                            onSeekTo(target)
-                        }
-                        .testTag("wave_rewind_10"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.FastRewind,
-                            contentDescription = "Retroceder 10 segundos",
-                            tint = if (rgb.isActive) rgb.tertiary else SonoraTextPrimary.copy(alpha = 0.9f),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.88f),
-                    border = BorderStroke(if (rgb.isActive) 1.5.dp else 1.dp, if (rgb.isActive) rgb.secondary else SonoraSurfacePillBorder.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onPrevious)
-                        .testTag("wave_prev_track"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = stringResource(R.string.cd_prev_track),
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.94f),
-                    border = BorderStroke(
-                        width = if (rgb.isActive) 2.5.dp else 1.5.dp,
-                        color = accentColor.copy(alpha = if (rgb.isActive) 0.95f else 0.72f),
-                    ),
-                    modifier = Modifier
-                        .size(72.dp)
-                        .graphicsLayer {
-                            val snap = reactiveState.value
-                            val playScale = if (animatedThemeStyle != AnimatedThemeStyle.NONE && !snap.isSilent) {
-                                1f + snap.beat * 0.055f
-                            } else 1f
-                            scaleX = playScale
-                            scaleY = playScale
-                        }
-                        .shadow(
-                            elevation = 16.dp,
-                            shape = CircleShape,
-                            ambientColor = accentColor,
-                            spotColor = secondaryAccent,
-                        )
-                        .clip(CircleShape)
-                        .clickable(onClick = onTogglePlayPause)
-                        .testTag("wave_play_pause"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = stringResource(R.string.cd_play_pause),
-                            tint = if (rgb.isActive) rgb.primary else Color.White,
-                            modifier = Modifier.size(40.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.88f),
-                    border = BorderStroke(if (rgb.isActive) 1.5.dp else 1.dp, if (rgb.isActive) rgb.tertiary else SonoraSurfacePillBorder.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .size(54.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onNext)
-                        .testTag("wave_next_track"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = stringResource(R.string.cd_next_track),
-                            tint = Color.White,
-                            modifier = Modifier.size(28.dp),
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.50f),
-                    border = BorderStroke(1.dp, if (rgb.isActive) rgb.secondary.copy(alpha = 0.6f) else SonoraSurfacePillBorder.copy(alpha = 0.35f)),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            val target = (smoothPosMs.toLong() + 10_000L).coerceAtMost(duration)
-                            anchorPosMs = target.toDouble()
-                            anchorTimeNanos = SystemClock.elapsedRealtimeNanos()
-                            smoothPosMs = target.toDouble()
-                            onSeekTo(target)
-                        }
-                        .testTag("wave_forward_10"),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.FastForward,
-                            contentDescription = "Adelantar 10 segundos",
-                            tint = if (rgb.isActive) rgb.secondary else SonoraTextPrimary.copy(alpha = 0.9f),
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(0.24f))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -1114,15 +1261,12 @@ private fun InteractiveWaveformSeekbar(
     isPlaying: Boolean,
     durationMs: Long,
     isDragging: Boolean,
-    onDragStart: () -> Unit,
-    onDragProgress: (Double) -> Unit,
     onCommitSeek: (Long) -> Unit,
-    onDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val barPitchPx = with(density) { 6.5.dp.toPx() }
-    val barWidthPx = with(density) { 3.8.dp.toPx() }
+    val barWidthPx = with(density) { 4.0.dp.toPx() }
     val edgeFadePx = with(density) { 26.dp.toPx() }
     val minBarHeightPx = with(density) { 2.8.dp.toPx() }
     val playheadWidthPx = with(density) { 1.8.dp.toPx() }
@@ -1140,9 +1284,6 @@ private fun InteractiveWaveformSeekbar(
     val latestPosProvider by rememberUpdatedState(smoothPosMsProvider)
     val latestReactiveProvider by rememberUpdatedState(reactiveSnapProvider)
     val latestOnCommitSeek by rememberUpdatedState(onCommitSeek)
-    val latestOnDragProgress by rememberUpdatedState(onDragProgress)
-    val latestOnDragStart by rememberUpdatedState(onDragStart)
-    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
     val corner = remember(barWidthPx) { CornerRadius(barWidthPx / 2f, barWidthPx / 2f) }
     val hasPopulatedWave = remember(amplitudes) { amplitudes != null && amplitudes.any { it > 0.01f } }
@@ -1160,34 +1301,13 @@ private fun InteractiveWaveformSeekbar(
                     latestOnCommitSeek(targetMs)
                 }
             }
-            .pointerInput(trackId, durationMs, totalWaveWidthPx) {
-                var dragPosMs = 0.0
-                detectHorizontalDragGestures(
-                    onDragStart = {
-                        dragPosMs = latestPosProvider()
-                        latestOnDragStart()
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        val deltaMs = (-dragAmount / totalWaveWidthPx) * durationMs
-                        dragPosMs = (dragPosMs + deltaMs).coerceIn(0.0, durationMs.toDouble())
-                        latestOnDragProgress(dragPosMs)
-                    },
-                    onDragEnd = {
-                        latestOnCommitSeek(dragPosMs.toLong().coerceIn(0L, durationMs))
-                    },
-                    onDragCancel = {
-                        latestOnDragCancel()
-                    },
-                )
-            }
             .testTag("wave_seekbar"),
     ) {
         val totalW = size.width
         val totalH = size.height
         val centerX = totalW / 2f
         val centerY = totalH / 2f
-        val maxBarH = totalH * 0.86f
+        val maxBarH = totalH * 0.94f
 
         val currentMs = latestPosProvider()
         val snap = latestReactiveProvider()

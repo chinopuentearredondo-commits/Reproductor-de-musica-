@@ -12,9 +12,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,8 +63,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -74,6 +80,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -141,7 +148,10 @@ fun NowPlayingScreen(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 64.dp.toPx() }
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
     val dragOffset = remember { Animatable(0f) }
+    val dismissOffsetY = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
     val reactiveState = rememberAudioReactiveSnapshot(
         style = animatedThemeStyle,
         isPlaying = playback.isPlaying,
@@ -167,6 +177,14 @@ fun NowPlayingScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationY = dismissOffsetY.value
+                val dismissProgress = (dismissOffsetY.value / (dismissThresholdPx * 2.5f)).coerceIn(0f, 1f)
+                alpha = 1f - dismissProgress * 0.25f
+                val s = 1f - dismissProgress * 0.04f
+                scaleX = s
+                scaleY = s
+            }
             .pointerInput(Unit) {
                 detectTapGestures { /* consume stray tap */ }
             },
@@ -269,37 +287,75 @@ fun NowPlayingScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(track.id, swipeThresholdPx) {
-                        detectHorizontalDragGestures(
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                scope.launch {
-                                    val next = (dragOffset.value + dragAmount).coerceIn(-280f, 280f)
-                                    dragOffset.snapTo(next)
+                    .pointerInput(track.id, swipeThresholdPx, dismissThresholdPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            var totalDx = 0f
+                            var totalDy = 0f
+                            var axis = 0 // 0 = undecided, 1 = horizontal, 2 = vertical down
+                            val slopChange = awaitTouchSlopOrCancellation(down.id) { change, over ->
+                                totalDx += over.x
+                                totalDy += over.y
+                                if (abs(over.x) >= abs(over.y)) {
+                                    axis = 1
+                                    change.consume()
+                                } else if (over.y > 0f) {
+                                    axis = 2
+                                    change.consume()
                                 }
-                            },
-                            onDragEnd = {
-                                val finalDrag = dragOffset.value
-                                when {
-                                    finalDrag < -swipeThresholdPx -> onNext()
-                                    finalDrag > swipeThresholdPx -> onPrevious()
+                            }
+                            if (slopChange != null && axis != 0) {
+                                if (axis == 1) {
+                                    scope.launch { dragOffset.snapTo(totalDx.coerceIn(-280f, 280f)) }
+                                } else if (axis == 2) {
+                                    scope.launch { dismissOffsetY.snapTo(totalDy.coerceAtLeast(0f)) }
                                 }
-                                scope.launch {
-                                    dragOffset.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                    )
+                                val pointerId = slopChange.id
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                    if (!change.pressed) break
+                                    val delta = change.positionChange()
+                                    if (axis == 1) {
+                                        totalDx += delta.x
+                                        change.consume()
+                                        val target = totalDx.coerceIn(-280f, 280f)
+                                        scope.launch { dragOffset.snapTo(target) }
+                                    } else if (axis == 2) {
+                                        totalDy = (totalDy + delta.y).coerceAtLeast(0f)
+                                        change.consume()
+                                        val target = totalDy.coerceAtMost(720f)
+                                        scope.launch { dismissOffsetY.snapTo(target) }
+                                    }
                                 }
-                            },
-                            onDragCancel = {
-                                scope.launch {
-                                    dragOffset.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                    )
+                                if (axis == 1) {
+                                    when {
+                                        totalDx < -swipeThresholdPx -> onNext()
+                                        totalDx > swipeThresholdPx -> onPrevious()
+                                    }
+                                    scope.launch {
+                                        dragOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                    }
+                                } else if (axis == 2 && !isDismissing) {
+                                    if (totalDy > dismissThresholdPx) {
+                                        isDismissing = true
+                                        scope.launch {
+                                            dismissOffsetY.animateTo(
+                                                targetValue = 900f,
+                                                animationSpec = androidx.compose.animation.core.tween(190),
+                                            )
+                                            onClose()
+                                            dismissOffsetY.snapTo(0f)
+                                            isDismissing = false
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            dismissOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                        }
+                                    }
                                 }
-                            },
-                        )
+                            }
+                        }
                     }
                     .testTag("now_playing_swipe_area"),
                 contentAlignment = Alignment.Center,
@@ -396,22 +452,38 @@ fun NowPlayingScreen(
 
                     Spacer(modifier = Modifier.height(18.dp))
 
-                    // Track Title & Artist
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = SonoraTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${track.artist} — ${track.album}",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = SonoraTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    // Track Title & Artist with automatic marquee scrolling animation when too long
+                    key(track.id) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = SonoraTextPrimary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1200,
+                                    repeatDelayMillis = 1800,
+                                    velocity = 36.dp,
+                                ),
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "${track.artist} — ${track.album}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = SonoraTextSecondary,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .basicMarquee(
+                                    iterations = Int.MAX_VALUE,
+                                    initialDelayMillis = 1600,
+                                    repeatDelayMillis = 2000,
+                                    velocity = 30.dp,
+                                ),
+                        )
+                    }
                 }
             }
 

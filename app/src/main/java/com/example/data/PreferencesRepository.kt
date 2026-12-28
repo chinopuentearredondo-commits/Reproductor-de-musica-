@@ -7,10 +7,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
@@ -71,6 +73,13 @@ class PreferencesRepository(private val context: Context) {
         val EQ_BALANCE = floatPreferencesKey("eq_balance")
         val EQ_MONO_ENABLED = booleanPreferencesKey("eq_mono_enabled")
         val EQ_CUSTOM_PRESETS = stringPreferencesKey("eq_custom_presets")
+
+        // Durable last playback session keys (restores track, queue & exact position after idle/kill)
+        val LAST_TRACK_ID = stringPreferencesKey("last_playback_track_id")
+        val LAST_QUEUE_IDS_JSON = stringPreferencesKey("last_playback_queue_ids_json")
+        val LAST_POSITION_MS = longPreferencesKey("last_playback_position_ms")
+        val LAST_SHUFFLE = booleanPreferencesKey("last_playback_shuffle")
+        val LAST_REPEAT_MODE = stringPreferencesKey("last_playback_repeat_mode")
     }
 
     val userPreferences: Flow<UserPreferences> = context.sonoraDataStore.data.map { prefs ->
@@ -285,6 +294,60 @@ class PreferencesRepository(private val context: Context) {
         val encoded = serializeCustomEqPresets(presets)
         context.sonoraDataStore.edit { prefs ->
             prefs[Keys.EQ_CUSTOM_PRESETS] = encoded
+        }
+    }
+
+    suspend fun loadLastPlaybackSession(): PersistedPlaybackSession? {
+        val prefs = context.sonoraDataStore.data.first()
+        val trackId = prefs[Keys.LAST_TRACK_ID]?.takeIf { it.isNotBlank() } ?: return null
+        val queueIds = runCatching {
+            val raw = prefs[Keys.LAST_QUEUE_IDS_JSON]
+            if (raw.isNullOrBlank()) {
+                listOf(trackId)
+            } else {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i)
+                        if (id.isNotBlank()) add(id)
+                    }
+                }.ifEmpty { listOf(trackId) }
+            }
+        }.getOrDefault(listOf(trackId))
+
+        val repeatMode = prefs[Keys.LAST_REPEAT_MODE]?.let { name ->
+            RepeatModeState.entries.firstOrNull { it.name == name }
+        } ?: RepeatModeState.OFF
+
+        return PersistedPlaybackSession(
+            trackId = trackId,
+            queueIds = queueIds,
+            positionMs = (prefs[Keys.LAST_POSITION_MS] ?: 0L).coerceAtLeast(0L),
+            shuffleEnabled = prefs[Keys.LAST_SHUFFLE] ?: false,
+            repeatMode = repeatMode,
+        )
+    }
+
+    suspend fun saveLastPlaybackSession(session: PersistedPlaybackSession) {
+        val arr = JSONArray()
+        session.queueIds.forEach { arr.put(it) }
+        val encodedQueue = arr.toString()
+        context.sonoraDataStore.edit { prefs ->
+            prefs[Keys.LAST_TRACK_ID] = session.trackId
+            prefs[Keys.LAST_QUEUE_IDS_JSON] = encodedQueue
+            prefs[Keys.LAST_POSITION_MS] = session.positionMs.coerceAtLeast(0L)
+            prefs[Keys.LAST_SHUFFLE] = session.shuffleEnabled
+            prefs[Keys.LAST_REPEAT_MODE] = session.repeatMode.name
+        }
+    }
+
+    suspend fun clearLastPlaybackSession() {
+        context.sonoraDataStore.edit { prefs ->
+            prefs.remove(Keys.LAST_TRACK_ID)
+            prefs.remove(Keys.LAST_QUEUE_IDS_JSON)
+            prefs.remove(Keys.LAST_POSITION_MS)
+            prefs.remove(Keys.LAST_SHUFFLE)
+            prefs.remove(Keys.LAST_REPEAT_MODE)
         }
     }
 

@@ -13,6 +13,7 @@ import com.example.data.AudioTrack
 import com.example.data.CustomEqPreset
 import com.example.data.EqualizerConfig
 import com.example.data.EqualizerState
+import com.example.data.PersistedPlaybackSession
 import com.example.data.ReverbPreset
 import com.example.data.PlaybackUiState
 import com.example.data.PreferencesRepository
@@ -61,8 +62,15 @@ class PlaybackController(
     private var pendingPersistMs = 0L
     private var lastRecordedTrackId: String? = null
     private var currentQueue: List<AudioTrack> = emptyList()
+    private var latestLibraryTracks: List<AudioTrack> = emptyList()
     private var currentSortOption: SortOption = SortOption.DATE_MODIFIED
     private var eqLoadedOnce = false
+    private var cachedPersistedSession: PersistedPlaybackSession? = null
+    private var hasLoadedPersistedSession = false
+    private var hasAttemptedRestore = false
+    private var hasUserInteractedWithQueue = false
+    private var lastSessionSaveElapsedMs = 0L
+    private var pendingRestoredPositionMs: Long? = null
     @Volatile private var isAppInForeground = true
     @Volatile private var isGameModeEnabled = false
     @Volatile private var isAutoOptimizeOnExit = true
@@ -71,6 +79,11 @@ class PlaybackController(
         get() = isGameModeEnabled || (isAutoOptimizeOnExit && !isAppInForeground)
 
     init {
+        scope.launch {
+            cachedPersistedSession = preferences.loadLastPlaybackSession()
+            hasLoadedPersistedSession = true
+            maybeRestoreSession()
+        }
         scope.launch {
             preferences.userPreferences.collect { prefs ->
                 currentSortOption = prefs.displayOptions.sortOption
@@ -94,8 +107,10 @@ class PlaybackController(
         isAppInForeground = inForeground
         if (!inForeground) {
             flushListeningTime()
+            persistPlaybackSession(force = true)
         } else {
             syncFromController()
+            maybeRestoreSession()
         }
         ensureTickerState()
     }
@@ -112,6 +127,7 @@ class PlaybackController(
                     mediaController = controller
                     controller.addListener(playerListener)
                     syncFromController()
+                    maybeRestoreSession()
                     startTicker()
                 }
             },
@@ -122,9 +138,11 @@ class PlaybackController(
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                pendingRestoredPositionMs = null
                 lastAccumulatedTickMs = System.currentTimeMillis()
             } else {
                 flushListeningTime()
+                persistPlaybackSession(force = true)
                 lastAccumulatedTickMs = 0L
             }
             syncFromController()
@@ -139,6 +157,9 @@ class PlaybackController(
                 mediaController?.volume = 1f
             }
             syncFromController()
+            if (hasAttemptedRestore || hasUserInteractedWithQueue) {
+                persistPlaybackSession(force = true)
+            }
             val currentTrack = _playbackState.value.currentTrack
             if (currentTrack != null && currentTrack.id != lastRecordedTrackId) {
                 lastRecordedTrackId = currentTrack.id
@@ -155,6 +176,7 @@ class PlaybackController(
 
         override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
             _playbackState.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
+            persistPlaybackSession(force = true)
         }
 
         override fun onRepeatModeChanged(repeatMode: Int) {
@@ -164,6 +186,7 @@ class PlaybackController(
                 else -> RepeatModeState.OFF
             }
             _playbackState.update { it.copy(repeatMode = mapped) }
+            persistPlaybackSession(force = true)
         }
     }
 
@@ -211,6 +234,10 @@ class PlaybackController(
 
                 _playbackPositionMs.value = pos
 
+                if (now - lastSessionSaveElapsedMs >= 10_000L) {
+                    persistPlaybackSession(force = false)
+                }
+
                 if (isAppInForeground) {
                     val cur = _playbackState.value
                     if (!cur.isPlaying || cur.durationMs != dur) {
@@ -255,7 +282,14 @@ class PlaybackController(
             Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
             else -> RepeatModeState.OFF
         }
-        val pos = controller.currentPosition.coerceAtLeast(0L)
+        val rawPos = controller.currentPosition.coerceAtLeast(0L)
+        val restoredOverride = pendingRestoredPositionMs
+        val pos = if (rawPos == 0L && restoredOverride != null && restoredOverride > 0L) {
+            restoredOverride
+        } else {
+            if (rawPos > 0L) pendingRestoredPositionMs = null
+            rawPos
+        }
         _playbackPositionMs.value = pos
         _playbackState.update { state ->
             state.copy(
@@ -271,8 +305,122 @@ class PlaybackController(
         }
     }
 
+    private fun maybeRestoreSession() {
+        val controller = mediaController ?: return
+        if (latestLibraryTracks.isEmpty() || hasUserInteractedWithQueue) return
+
+        // Case A: MediaService stayed alive while Activity/UI recreated
+        if (controller.mediaItemCount > 0 && currentQueue.isEmpty()) {
+            val byId = latestLibraryTracks.associateBy { it.id }
+            val rebuilt = buildList {
+                for (i in 0 until controller.mediaItemCount) {
+                    val id = controller.getMediaItemAt(i).mediaId
+                    byId[id]?.let { add(it) }
+                }
+            }
+            if (rebuilt.isNotEmpty()) {
+                currentQueue = rebuilt
+                hasAttemptedRestore = true
+                lastRecordedTrackId = controller.currentMediaItem?.mediaId
+                syncFromController()
+                persistPlaybackSession(force = false)
+            }
+            return
+        }
+
+        // Case B: Cold start after long idle / process death -> restore last session in PAUSED state
+        if (controller.mediaItemCount != 0 || currentQueue.isNotEmpty() || hasAttemptedRestore) return
+        if (!hasLoadedPersistedSession) return
+
+        val session = cachedPersistedSession ?: run {
+            hasAttemptedRestore = true
+            return
+        }
+        val byId = latestLibraryTracks.associateBy { it.id }
+        val resolvedQueue = session.queueIds.mapNotNull { byId[it] }
+            .ifEmpty { listOfNotNull(byId[session.trackId]) }
+
+        if (resolvedQueue.isEmpty()) {
+            // Keep waiting in case MediaStore scan hasn't finished returning tracks yet
+            return
+        }
+
+        val targetIndex = resolvedQueue.indexOfFirst { it.id == session.trackId }.coerceAtLeast(0)
+        val targetTrack = resolvedQueue[targetIndex]
+        val safePos = if (targetTrack.id == session.trackId) {
+            val maxPos = (targetTrack.durationMs - 1000L).coerceAtLeast(0L)
+            if (targetTrack.durationMs > 0L) session.positionMs.coerceIn(0L, maxPos) else session.positionMs.coerceAtLeast(0L)
+        } else {
+            0L
+        }
+
+        val exoRepeat = when (session.repeatMode) {
+            RepeatModeState.ALL -> Player.REPEAT_MODE_ALL
+            RepeatModeState.ONE -> Player.REPEAT_MODE_ONE
+            RepeatModeState.OFF -> Player.REPEAT_MODE_OFF
+        }
+
+        hasAttemptedRestore = true
+        currentQueue = resolvedQueue
+        pendingRestoredPositionMs = safePos
+        lastRecordedTrackId = targetTrack.id
+
+        controller.volume = 1f
+        controller.shuffleModeEnabled = session.shuffleEnabled
+        controller.repeatMode = exoRepeat
+        controller.setMediaItems(resolvedQueue.map { it.toMediaItem() }, targetIndex, safePos)
+        controller.prepare()
+        syncFromController()
+    }
+
+    private fun persistPlaybackSession(force: Boolean) {
+        val controller = mediaController
+        val activeTrack = _playbackState.value.currentTrack
+            ?: currentQueue.getOrNull(controller?.currentMediaItemIndex ?: 0)
+            ?: return
+        if (currentQueue.isEmpty()) return
+
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSessionSaveElapsedMs < 8_000L) return
+        lastSessionSaveElapsedMs = now
+
+        val rawIdx = currentQueue.indexOfFirst { it.id == activeTrack.id }.coerceAtLeast(0)
+        val maxWindow = 500
+        val windowedQueue = if (currentQueue.size <= maxWindow) {
+            currentQueue
+        } else {
+            val half = maxWindow / 2
+            val start = (rawIdx - half).coerceIn(0, currentQueue.size - maxWindow)
+            currentQueue.subList(start, start + maxWindow)
+        }
+
+        val pos = controller?.currentPosition?.coerceAtLeast(0L)
+            ?: _playbackPositionMs.value.coerceAtLeast(0L)
+        val repeatMode = when (controller?.repeatMode) {
+            Player.REPEAT_MODE_ALL -> RepeatModeState.ALL
+            Player.REPEAT_MODE_ONE -> RepeatModeState.ONE
+            else -> _playbackState.value.repeatMode
+        }
+        val shuffle = controller?.shuffleModeEnabled ?: _playbackState.value.shuffleEnabled
+
+        val snapshot = PersistedPlaybackSession(
+            trackId = activeTrack.id,
+            queueIds = windowedQueue.map { it.id },
+            positionMs = pos,
+            shuffleEnabled = shuffle,
+            repeatMode = repeatMode,
+        )
+        cachedPersistedSession = snapshot
+        scope.launch {
+            preferences.saveLastPlaybackSession(snapshot)
+        }
+    }
+
     fun playQueue(tracks: List<AudioTrack>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        hasUserInteractedWithQueue = true
+        hasAttemptedRestore = true
+        pendingRestoredPositionMs = null
         currentQueue = tracks
         val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
         val controller = mediaController ?: run {
@@ -287,6 +435,7 @@ class PlaybackController(
         controller.play()
         lastAccumulatedTickMs = System.currentTimeMillis()
         syncFromController()
+        persistPlaybackSession(force = true)
     }
 
     fun playTrackAtQueueIndex(index: Int) {
@@ -310,6 +459,7 @@ class PlaybackController(
             currentQueue = currentQueue + toAdd
             controller.addMediaItems(toAdd.map { it.toMediaItem() })
             syncFromController()
+            persistPlaybackSession(force = true)
         }
     }
 
@@ -321,14 +471,24 @@ class PlaybackController(
         currentQueue = mutable
         controller.removeMediaItem(index)
         syncFromController()
+        if (currentQueue.isEmpty()) {
+            cachedPersistedSession = null
+            scope.launch { preferences.clearLastPlaybackSession() }
+        } else {
+            persistPlaybackSession(force = true)
+        }
     }
 
     fun clearQueue() {
         flushListeningTime()
+        hasUserInteractedWithQueue = true
+        pendingRestoredPositionMs = null
         currentQueue = emptyList()
+        cachedPersistedSession = null
         mediaController?.clearMediaItems()
         mediaController?.pause()
         syncFromController()
+        scope.launch { preferences.clearLastPlaybackSession() }
     }
 
     fun togglePlayPause() {
@@ -369,9 +529,11 @@ class PlaybackController(
 
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
+        pendingRestoredPositionMs = null
         mediaController?.seekTo(clamped)
         _playbackPositionMs.value = clamped
         _playbackState.update { it.copy(positionMs = clamped) }
+        persistPlaybackSession(force = true)
     }
 
     fun toggleShuffle() {
@@ -409,7 +571,11 @@ class PlaybackController(
     }
 
     fun refreshTrackMetadata(updatedTracks: List<AudioTrack>) {
-        if (currentQueue.isEmpty()) return
+        latestLibraryTracks = updatedTracks
+        if (currentQueue.isEmpty()) {
+            maybeRestoreSession()
+            return
+        }
         val byId = updatedTracks.associateBy { it.id }
         currentQueue = currentQueue.map { byId[it.id] ?: it }
         val activeId = _playbackState.value.currentTrack?.id
@@ -691,6 +857,7 @@ class PlaybackController(
 
     fun release() {
         flushListeningTime()
+        persistPlaybackSession(force = true)
         tickerJob?.cancel()
         sleepTimerJob?.cancel()
         controllerFuture?.let { MediaController.releaseFuture(it) }

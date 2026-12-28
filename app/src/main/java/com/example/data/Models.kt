@@ -210,6 +210,14 @@ data class UserPreferences(
     val customEqPresets: List<CustomEqPreset> = emptyList(),
 )
 
+data class PersistedPlaybackSession(
+    val trackId: String,
+    val queueIds: List<String>,
+    val positionMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatModeState = RepeatModeState.OFF,
+)
+
 data class SleepTimerState(
     val isActive: Boolean = false,
     val remainingMs: Long = 0L,
