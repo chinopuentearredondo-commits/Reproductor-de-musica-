@@ -4,6 +4,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -39,8 +40,8 @@ object AudioReactiveEngine {
     // Toggle to avoid even minimal math when user isn't viewing reactive UI
     @Volatile var isAnalyzerActive: Boolean = true
 
-    // Live per-track waveform bucket fallback (200 buckets) filled directly from real decoded PCM
-    private const val LIVE_BUCKETS = 200
+    // Live per-track waveform bucket fallback (300 buckets) filled directly from real decoded PCM
+    private const val LIVE_BUCKETS = WaveformExtractor.DEFAULT_BUCKETS
     @Volatile private var activeTrackId: String = ""
     @Volatile private var activeTrackDurationMs: Long = 0L
     private val liveBuckets = FloatArray(LIVE_BUCKETS)
@@ -85,7 +86,8 @@ object AudioReactiveEngine {
         var any = false
         for (i in 0 until LIVE_BUCKETS) {
             if (liveHits[i]) {
-                out[i] = (liveBuckets[i] / peak).coerceIn(0.03f, 1f)
+                val rel = (liveBuckets[i] / peak).coerceIn(0f, 1f)
+                out[i] = rel.pow(1.3f).coerceIn(0.025f, 1f)
                 any = true
             } else {
                 out[i] = 0f

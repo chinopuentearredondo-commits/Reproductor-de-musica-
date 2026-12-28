@@ -46,17 +46,18 @@ data class WaveformResult(
  * for scoped-storage / MIUI URIs, plus a compact ~200-byte binary disk cache.
  */
 object WaveformExtractor {
-    private const val CACHE_VERSION: Byte = 3
+    private const val CACHE_VERSION: Byte = 4
     private const val CACHE_DIR_NAME = "waveforms"
-    private const val DEFAULT_BUCKETS = 200
-    private const val MAX_SEQUENTIAL_DURATION_US = 180_000_000L // Up to 3 min -> fast sequential decode (100% reliable)
-    private const val SEEK_BUDGET_MS = 2_000L
-    private const val SEQUENTIAL_BUDGET_MS = 4_500L
-    private const val BUFFERS_PER_SAMPLED_BUCKET = 2
-    private const val MAX_DECODE_INPUT_ITERATIONS = 18_000
-    private const val MIN_POPULATED_BUCKETS_FOR_SEEK = 14
+    const val DEFAULT_BUCKETS = 300
+    private const val MAX_SEQUENTIAL_DURATION_US = 300_000_000L // Up to 5 min -> fast sequential decode (100% reliable)
+    private const val SEEK_BUDGET_MS = 4_000L
+    private const val SEQUENTIAL_BUDGET_MS = 9_000L
+    private const val BUFFERS_PER_SAMPLED_BUCKET = 3
+    private const val MAX_DECODE_INPUT_ITERATIONS = 32_000
+    private const val MIN_POPULATED_BUCKETS_FOR_SEEK = 24
+    private const val MAX_GAP_INTERPOLATE = 6
 
-    private val memoryCache = LruCache<String, FloatArray>(32)
+    private val memoryCache = LruCache<String, FloatArray>(48)
     private val extractSemaphore = Semaphore(1)
 
     fun peekMemoryCache(
@@ -66,9 +67,29 @@ object WaveformExtractor {
         fileSizeBytes: Long,
         bucketCount: Int = DEFAULT_BUCKETS,
     ): FloatArray? {
-        val safeBuckets = bucketCount.coerceIn(64, 320)
+        val safeBuckets = bucketCount.coerceIn(64, 400)
         val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, safeBuckets)
         return synchronized(memoryCache) { memoryCache.get(cacheKey) }
+    }
+
+    fun saveLiveWaveformToCache(
+        context: Context,
+        trackId: String,
+        contentUri: String,
+        durationMs: Long,
+        fileSizeBytes: Long,
+        amplitudes: FloatArray,
+    ) {
+        if (amplitudes.size < 64) return
+        val populated = amplitudes.count { it > 0.03f }
+        if (populated < amplitudes.size / 4) return
+        val copy = amplitudes.copyOf()
+        val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, copy.size)
+        synchronized(memoryCache) {
+            memoryCache.put(cacheKey, copy)
+        }
+        val cacheFile = File(File(context.applicationContext.cacheDir, CACHE_DIR_NAME), "$cacheKey.wf")
+        writeDiskCache(cacheFile, copy)
     }
 
     suspend fun extractWaveform(
@@ -82,7 +103,7 @@ object WaveformExtractor {
         bucketCount: Int = DEFAULT_BUCKETS,
         onPartialResult: ((FloatArray) -> Unit)? = null,
     ): WaveformResult = withContext(Dispatchers.IO) {
-        val safeBuckets = bucketCount.coerceIn(64, 320)
+        val safeBuckets = bucketCount.coerceIn(64, 400)
         val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, safeBuckets)
 
         synchronized(memoryCache) {
@@ -186,6 +207,7 @@ object WaveformExtractor {
             codec.start()
 
             val bucketSums = DoubleArray(bucketCount)
+            val bucketPeaks = FloatArray(bucketCount)
             val bucketCounts = LongArray(bucketCount)
 
             val initialPcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
@@ -213,6 +235,7 @@ object WaveformExtractor {
                     bucketCount = bucketCount,
                     initialPcmEncoding = initialPcmEncoding,
                     bucketSums = bucketSums,
+                    bucketPeaks = bucketPeaks,
                     bucketCounts = bucketCounts,
                     onPartialResult = onPartialResult,
                 )
@@ -224,12 +247,14 @@ object WaveformExtractor {
                     bucketCount = bucketCount,
                     initialPcmEncoding = initialPcmEncoding,
                     bucketSums = bucketSums,
+                    bucketPeaks = bucketPeaks,
                     bucketCounts = bucketCounts,
                 )
                 if (seekOk) {
                     true
                 } else {
                     bucketSums.fill(0.0)
+                    bucketPeaks.fill(0f)
                     bucketCounts.fill(0L)
                     runCatching { codec.flush() }
                     runCatching { extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC) }
@@ -240,6 +265,7 @@ object WaveformExtractor {
                         bucketCount = bucketCount,
                         initialPcmEncoding = initialPcmEncoding,
                         bucketSums = bucketSums,
+                        bucketPeaks = bucketPeaks,
                         bucketCounts = bucketCounts,
                         onPartialResult = onPartialResult,
                     )
@@ -247,7 +273,7 @@ object WaveformExtractor {
             }
 
             if (!success) return null
-            return buildNormalizedEnvelope(bucketSums, bucketCounts, bucketCount)
+            return buildNormalizedEnvelope(bucketSums, bucketPeaks, bucketCounts, bucketCount)
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -263,6 +289,7 @@ object WaveformExtractor {
         bucketCount: Int,
         initialPcmEncoding: Int,
         bucketSums: DoubleArray,
+        bucketPeaks: FloatArray,
         bucketCounts: LongArray,
     ): Boolean {
         val info = MediaCodec.BufferInfo()
@@ -287,6 +314,7 @@ object WaveformExtractor {
             var outputDone = false
             var attempts = 0
             var localSum = 0.0
+            var localPeak = 0f
             var localCount = 0L
 
             while (!outputDone && decodedFrames < BUFFERS_PER_SAMPLED_BUCKET && attempts < 10) {
@@ -322,9 +350,10 @@ object WaveformExtractor {
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
                         if (outBuf != null && info.size > 0) {
-                            val (sumSq, count) = accumulateBufferEnergy(outBuf, info, pcmEncoding)
+                            val (sumSq, peakVal, count) = accumulateBufferEnergy(outBuf, info, pcmEncoding)
                             if (count > 0L) {
                                 localSum += sumSq
+                                if (peakVal > localPeak) localPeak = peakVal
                                 localCount += count
                                 decodedFrames++
                             }
@@ -346,6 +375,7 @@ object WaveformExtractor {
 
             if (localCount > 0L) {
                 bucketSums[bucketIdx] += localSum
+                if (localPeak > bucketPeaks[bucketIdx]) bucketPeaks[bucketIdx] = localPeak
                 bucketCounts[bucketIdx] += localCount
                 populatedBuckets++
                 consecutiveMisses = 0
@@ -364,6 +394,7 @@ object WaveformExtractor {
         bucketCount: Int,
         initialPcmEncoding: Int,
         bucketSums: DoubleArray,
+        bucketPeaks: FloatArray,
         bucketCounts: LongArray,
         onPartialResult: ((FloatArray) -> Unit)?,
     ): Boolean {
@@ -383,11 +414,11 @@ object WaveformExtractor {
                 currentCoroutineContext().ensureActive()
                 val nowMs = SystemClock.elapsedRealtime()
                 if (nowMs - startMs > SEQUENTIAL_BUDGET_MS) break
-                val minIntervalMs = if (emittedFirstPartial) 450L else 120L
+                val minIntervalMs = if (emittedFirstPartial) 280L else 100L
                 if (onPartialResult != null && totalSamples > 0L && nowMs - lastPartialEmitMs >= minIntervalMs) {
                     emittedFirstPartial = true
                     lastPartialEmitMs = nowMs
-                    onPartialResult(buildNormalizedEnvelope(bucketSums, bucketCounts, bucketCount, fillMissing = false))
+                    onPartialResult(buildNormalizedEnvelope(bucketSums, bucketPeaks, bucketCounts, bucketCount, fillMissing = false))
                 }
             }
             iterations++
@@ -427,9 +458,10 @@ object WaveformExtractor {
                         val bucketIdx = ((pts.toDouble() / durationUs.toDouble()) * bucketCount)
                             .toInt()
                             .coerceIn(0, bucketCount - 1)
-                        val (sumSq, count) = accumulateBufferEnergy(outBuf, info, pcmEncoding)
+                        val (sumSq, peakVal, count) = accumulateBufferEnergy(outBuf, info, pcmEncoding)
                         if (count > 0L) {
                             bucketSums[bucketIdx] += sumSq
+                            if (peakVal > bucketPeaks[bucketIdx]) bucketPeaks[bucketIdx] = peakVal
                             bucketCounts[bucketIdx] += count
                             totalSamples += count
                         }
@@ -456,7 +488,7 @@ object WaveformExtractor {
         buffer: ByteBuffer,
         info: MediaCodec.BufferInfo,
         pcmEncoding: Int,
-    ): Pair<Double, Long> {
+    ): Triple<Double, Float, Long> {
         val duplicate = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
         val start = info.offset.coerceIn(0, duplicate.capacity())
         val end = (info.offset + info.size).coerceIn(start, duplicate.capacity())
@@ -464,15 +496,18 @@ object WaveformExtractor {
         duplicate.limit(end)
 
         var sumSq = 0.0
+        var peak = 0f
         var count = 0L
 
         when (pcmEncoding) {
             AudioFormat.ENCODING_PCM_FLOAT -> {
                 val floatCount = duplicate.remaining() / 4
-                val stride = max(1, floatCount / 16)
+                val stride = max(1, floatCount / 64)
                 var i = 0
                 while (i < floatCount) {
                     val v = duplicate.getFloat(start + i * 4).toDouble().coerceIn(-1.0, 1.0)
+                    val av = abs(v).toFloat()
+                    if (av > peak) peak = av
                     sumSq += v * v
                     count++
                     i += stride
@@ -481,11 +516,13 @@ object WaveformExtractor {
 
             AudioFormat.ENCODING_PCM_8BIT -> {
                 val byteCount = duplicate.remaining()
-                val stride = max(1, byteCount / 16)
+                val stride = max(1, byteCount / 64)
                 var i = 0
                 while (i < byteCount) {
                     val raw = duplicate.get(start + i).toInt() and 0xFF
                     val v = (raw - 128) / 128.0
+                    val av = abs(v).toFloat()
+                    if (av > peak) peak = av
                     sumSq += v * v
                     count++
                     i += stride
@@ -494,10 +531,12 @@ object WaveformExtractor {
 
             else -> {
                 val shortCount = duplicate.remaining() / 2
-                val stride = max(1, shortCount / 16)
+                val stride = max(1, shortCount / 64)
                 var i = 0
                 while (i < shortCount) {
                     val sample = duplicate.getShort(start + i * 2).toDouble() / 32768.0
+                    val av = abs(sample).toFloat()
+                    if (av > peak) peak = av
                     sumSq += sample * sample
                     count++
                     i += stride
@@ -505,11 +544,12 @@ object WaveformExtractor {
             }
         }
 
-        return sumSq to count
+        return Triple(sumSq, peak, count)
     }
 
     private fun buildNormalizedEnvelope(
         bucketSums: DoubleArray,
+        bucketPeaks: FloatArray,
         bucketCounts: LongArray,
         bucketCount: Int,
         fillMissing: Boolean = true,
@@ -520,7 +560,10 @@ object WaveformExtractor {
 
         for (i in 0 until bucketCount) {
             if (bucketCounts[i] > 0L) {
-                raw[i] = sqrt(bucketSums[i] / bucketCounts[i].toDouble()).toFloat()
+                val rms = sqrt(bucketSums[i] / bucketCounts[i].toDouble()).toFloat()
+                val pk = bucketPeaks[i]
+                // Blend RMS + Peak so loud bass hits & transients pop distinctly like Poweramp
+                raw[i] = rms * 0.62f + pk * 0.38f
                 populated[i] = true
                 anyPopulated = true
             }
@@ -534,69 +577,68 @@ object WaveformExtractor {
             for (i in 0 until bucketCount) {
                 if (populated[i]) {
                     if (lastIdx >= 0 && i - lastIdx > 1) {
-                        val startVal = raw[lastIdx]
-                        val endVal = raw[i]
-                        val span = (i - lastIdx).toFloat()
-                        for (j in (lastIdx + 1) until i) {
-                            val t = (j - lastIdx) / span
-                            raw[j] = startVal + (endVal - startVal) * t
-                        }
-                    } else if (lastIdx == -1 && i > 0) {
-                        for (j in 0 until i) {
-                            raw[j] = raw[i]
+                        val gap = i - lastIdx
+                        if (gap <= MAX_GAP_INTERPOLATE) {
+                            val startVal = raw[lastIdx]
+                            val endVal = raw[i]
+                            val span = gap.toFloat()
+                            for (j in (lastIdx + 1) until i) {
+                                val t = (j - lastIdx) / span
+                                raw[j] = startVal + (endVal - startVal) * t
+                                populated[j] = true
+                            }
                         }
                     }
                     lastIdx = i
-                }
-            }
-            if (lastIdx in 0 until (bucketCount - 1)) {
-                for (j in (lastIdx + 1) until bucketCount) {
-                    raw[j] = raw[lastIdx]
                 }
             }
         }
 
         var populatedLen = 0
         for (i in 0 until bucketCount) {
-            if (fillMissing || populated[i]) populatedLen++
+            if (populated[i]) populatedLen++
         }
         if (populatedLen == 0) return FloatArray(bucketCount) { 0f }
         val populatedVals = FloatArray(populatedLen)
         var writeIdx = 0
         for (i in 0 until bucketCount) {
-            if (fillMissing || populated[i]) {
+            if (populated[i]) {
                 populatedVals[writeIdx++] = raw[i]
             }
         }
         populatedVals.sort()
-        val p97Index = ceil((populatedVals.size - 1) * 0.97).toInt().coerceIn(0, populatedVals.lastIndex)
-        val peak = max(populatedVals[p97Index], populatedVals[populatedVals.lastIndex] * 0.7f).coerceAtLeast(0.005f)
+        val p98Index = ceil((populatedVals.size - 1) * 0.98).toInt().coerceIn(0, populatedVals.lastIndex)
+        val p15Index = ((populatedVals.size - 1) * 0.15).toInt().coerceIn(0, populatedVals.lastIndex)
+        val peak = max(populatedVals[p98Index], populatedVals[populatedVals.lastIndex] * 0.78f).coerceAtLeast(0.008f)
+        val floor = min(populatedVals[p15Index] * 0.45f, peak * 0.12f)
+        val span = (peak - floor).coerceAtLeast(0.005f)
 
         val normalized = FloatArray(bucketCount)
         for (i in 0 until bucketCount) {
-            if (!fillMissing && !populated[i]) {
+            if (!populated[i]) {
                 normalized[i] = 0f
                 continue
             }
-            val ratio = (raw[i] / peak).coerceIn(0f, 1.15f)
-            val value = if (ratio < 0.04f) {
-                0.02f
+            val rel = ((raw[i] - floor) / span).coerceIn(0f, 1.05f)
+            // Dynamic contrast curve (>1.0) stops heavily mastered songs from flattening into solid blocks
+            val value = if (rel < 0.03f) {
+                0.025f
             } else {
-                ratio.coerceIn(0f, 1f).pow(0.86f)
+                rel.coerceIn(0f, 1f).pow(1.38f)
             }
-            normalized[i] = value.coerceIn(0.02f, 1.0f)
+            normalized[i] = value.coerceIn(0.025f, 1.0f)
         }
 
         val smoothed = FloatArray(bucketCount)
         for (i in 0 until bucketCount) {
-            if (!fillMissing && !populated[i]) {
+            if (!populated[i]) {
                 smoothed[i] = 0f
                 continue
             }
-            val prev = if (i > 0 && (fillMissing || populated[i - 1])) normalized[i - 1] else normalized[i]
+            val prev = if (i > 0 && populated[i - 1]) normalized[i - 1] else normalized[i]
             val curr = normalized[i]
-            val next = if (i < bucketCount - 1 && (fillMissing || populated[i + 1])) normalized[i + 1] else normalized[i]
-            smoothed[i] = (prev * 0.14f + curr * 0.72f + next * 0.14f).coerceIn(0.02f, 1.0f)
+            val next = if (i < bucketCount - 1 && populated[i + 1]) normalized[i + 1] else normalized[i]
+            smoothed[i] = (prev * 0.06f + curr * 0.88f + next * 0.06f).coerceIn(0.025f, 1.0f)
         }
         return smoothed
     }

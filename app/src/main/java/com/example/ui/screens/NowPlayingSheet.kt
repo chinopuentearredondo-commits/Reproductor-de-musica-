@@ -341,12 +341,10 @@ fun NowPlayingScreen(
                                         isDismissing = true
                                         scope.launch {
                                             dismissOffsetY.animateTo(
-                                                targetValue = 900f,
+                                                targetValue = 1600f,
                                                 animationSpec = androidx.compose.animation.core.tween(190),
                                             )
                                             onClose()
-                                            dismissOffsetY.snapTo(0f)
-                                            isDismissing = false
                                         }
                                     } else {
                                         scope.launch {

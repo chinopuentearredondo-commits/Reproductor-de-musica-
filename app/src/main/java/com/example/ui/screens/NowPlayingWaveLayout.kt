@@ -226,10 +226,20 @@ fun NowPlayingWaveLayout(
     var isWaveformRealFile by remember(track.id) { mutableStateOf(cachedWaveform != null) }
     var waveformFailed by remember(track.id) { mutableStateOf(false) }
 
-    LaunchedEffect(track.id, track.contentUri, track.durationMs, track.fileSizeBytes) {
+    LaunchedEffect(track.id, track.contentUri, track.durationMs, track.fileSizeBytes, playback.isPlaying) {
         if (isWaveformRealFile && waveformAmplitudes != null) return@LaunchedEffect
-        waveformFailed = false
-        isWaveformRealFile = false
+        val existingReal = WaveformExtractor.peekMemoryCache(
+            trackId = track.id,
+            contentUri = track.contentUri,
+            durationMs = duration,
+            fileSizeBytes = track.fileSizeBytes,
+        )
+        if (existingReal != null) {
+            waveformAmplitudes = existingReal
+            isWaveformRealFile = true
+            waveformFailed = false
+            return@LaunchedEffect
+        }
         val result = WaveformExtractor.extractWaveform(
             context = context,
             trackId = track.id,
@@ -239,7 +249,7 @@ fun NowPlayingWaveLayout(
             formatHint = track.format,
             mimeTypeHint = track.mimeType,
             onPartialResult = { partial ->
-                if (!isWaveformRealFile) {
+                if (!isWaveformRealFile && partial.any { it > 0.02f }) {
                     waveformAmplitudes = partial
                 }
             },
@@ -247,6 +257,7 @@ fun NowPlayingWaveLayout(
         if (result.isReal) {
             waveformAmplitudes = result.amplitudes
             isWaveformRealFile = true
+            waveformFailed = false
         } else {
             waveformFailed = true
         }
@@ -309,10 +320,12 @@ fun NowPlayingWaveLayout(
         }
     }
 
-    // Real-time PCM bucket recorder: guarantees real audio waves even on exotic codecs where MediaExtractor fails!
+    // Real-time PCM bucket recorder: guarantees real audio waves even on exotic codecs where MediaExtractor fails,
+    // and persists captured fallback waveforms to disk so they never disappear after screen-off/close.
     LaunchedEffect(track.id, playback.isPlaying, isWaveformRealFile, waveformFailed) {
         if (!playback.isPlaying) return@LaunchedEffect
-        val scratch = FloatArray(200)
+        val scratch = FloatArray(WaveformExtractor.DEFAULT_BUCKETS)
+        var ticksSinceSave = 0
         while (latestIsPlaying) {
             AudioReactiveEngine.recordLiveBucketAtPosition(
                 trackId = track.id,
@@ -322,7 +335,20 @@ fun NowPlayingWaveLayout(
             if (!isWaveformRealFile) {
                 val hasAny = AudioReactiveEngine.copyLiveWaveform(track.id, scratch)
                 if (hasAny && (waveformFailed || waveformAmplitudes == null)) {
-                    waveformAmplitudes = scratch.copyOf()
+                    val copy = scratch.copyOf()
+                    waveformAmplitudes = copy
+                    ticksSinceSave++
+                    if (ticksSinceSave >= 35) {
+                        ticksSinceSave = 0
+                        WaveformExtractor.saveLiveWaveformToCache(
+                            context = context,
+                            trackId = track.id,
+                            contentUri = track.contentUri,
+                            durationMs = duration,
+                            fileSizeBytes = track.fileSizeBytes,
+                            amplitudes = copy,
+                        )
+                    }
                 }
             }
             delay(110L)
@@ -560,12 +586,11 @@ fun NowPlayingWaveLayout(
                                                 isDismissing = true
                                                 scope.launch {
                                                     dismissOffsetY.animateTo(
-                                                        targetValue = 900f,
+                                                        targetValue = 1600f,
                                                         animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing),
                                                     )
+                                                    // Keep off-screen while AnimatedVisibility removes this composable to avoid jump/restart glitch
                                                     onClose()
-                                                    dismissOffsetY.snapTo(0f)
-                                                    isDismissing = false
                                                 }
                                             } else {
                                                 scope.launch {
@@ -933,11 +958,16 @@ fun NowPlayingWaveLayout(
             // Poweramp-style tall scrolling waveform seekbar with 5 overlaid circular controls.
             // Horizontal drag scrubbing works ANYWHERE across the entire box (even starting over buttons),
             // while quick taps trigger each circular button or jump-seek on open waveform space.
-            val waveBarPitchPx = with(density) { 6.5.dp.toPx() }
-            val waveBucketCount = waveformAmplitudes?.size ?: 200
+            val waveBarPitchPx = with(density) { 5.4.dp.toPx() }
+            val waveBucketCount = waveformAmplitudes?.size ?: WaveformExtractor.DEFAULT_BUCKETS
             val totalWaveWidthPx = (waveBucketCount * waveBarPitchPx).coerceAtLeast(1f)
             val latestSmoothPos by rememberUpdatedState(smoothPosMs)
             val latestOnSeekTo by rememberUpdatedState(onSeekTo)
+            val controlsAlpha by animateFloatAsState(
+                targetValue = if (isDraggingWaveform) 0f else 1f,
+                animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+                label = "wave_controls_alpha",
+            )
 
             Box(
                 modifier = Modifier
@@ -953,26 +983,25 @@ fun NowPlayingWaveLayout(
                                 isDraggingWaveform = true
                             }
                             if (startChange != null) {
-                                val initialDeltaMs = (-startChange.positionChange().x / totalWaveWidthPx) * duration
-                                dragPosMs = (dragPosMs + initialDeltaMs).coerceIn(0.0, duration.toDouble())
-                                smoothPosMs = dragPosMs
-                                var completed = false
-                                horizontalDrag(startChange.id) { change ->
-                                    val dx = change.positionChange().x
-                                    change.consume()
-                                    val deltaMs = (-dx / totalWaveWidthPx) * duration
-                                    dragPosMs = (dragPosMs + deltaMs).coerceIn(0.0, duration.toDouble())
+                                try {
+                                    val initialDeltaMs = (-startChange.positionChange().x / totalWaveWidthPx) * duration
+                                    dragPosMs = (dragPosMs + initialDeltaMs).coerceIn(0.0, duration.toDouble())
                                     smoothPosMs = dragPosMs
-                                    completed = true
-                                }
-                                if (completed || isDraggingWaveform) {
+                                    horizontalDrag(startChange.id) { change ->
+                                        val dx = change.positionChange().x
+                                        change.consume()
+                                        val deltaMs = (-dx / totalWaveWidthPx) * duration
+                                        dragPosMs = (dragPosMs + deltaMs).coerceIn(0.0, duration.toDouble())
+                                        smoothPosMs = dragPosMs
+                                    }
                                     val clamped = dragPosMs.toLong().coerceIn(0L, duration)
                                     val nowNanos = SystemClock.elapsedRealtimeNanos()
                                     anchorPosMs = clamped.toDouble()
                                     anchorTimeNanos = nowNanos
                                     smoothPosMs = clamped.toDouble()
-                                    isDraggingWaveform = false
                                     latestOnSeekTo(clamped)
+                                } finally {
+                                    isDraggingWaveform = false
                                 }
                             }
                         }
@@ -1000,10 +1029,11 @@ fun NowPlayingWaveLayout(
                     modifier = Modifier.fillMaxSize(),
                 )
 
-                // Overlaid 5-button circular transport cluster (matching Poweramp reference image)
+                // Overlaid 5-button circular transport cluster (fades invisible while scrubbing so waveform is unobstructed)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.graphicsLayer { alpha = controlsAlpha },
                 ) {
                     Surface(
                         shape = CircleShape,
@@ -1265,14 +1295,14 @@ private fun InteractiveWaveformSeekbar(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    val barPitchPx = with(density) { 6.5.dp.toPx() }
-    val barWidthPx = with(density) { 4.0.dp.toPx() }
+    val barPitchPx = with(density) { 5.4.dp.toPx() }
+    val barWidthPx = with(density) { 3.2.dp.toPx() }
     val edgeFadePx = with(density) { 26.dp.toPx() }
-    val minBarHeightPx = with(density) { 2.8.dp.toPx() }
+    val minBarHeightPx = with(density) { 2.4.dp.toPx() }
     val playheadWidthPx = with(density) { 1.8.dp.toPx() }
     val playheadHaloWidthPx = with(density) { 4.2.dp.toPx() }
 
-    val bucketCount = amplitudes?.size ?: 200
+    val bucketCount = amplitudes?.size ?: WaveformExtractor.DEFAULT_BUCKETS
     val totalWaveWidthPx = (bucketCount * barPitchPx).coerceAtLeast(1f)
 
     val reveal by animateFloatAsState(

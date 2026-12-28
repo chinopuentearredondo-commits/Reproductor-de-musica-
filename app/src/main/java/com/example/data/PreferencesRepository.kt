@@ -25,6 +25,7 @@ class PreferencesRepository(private val context: Context) {
         val REVERSE_ORDER = booleanPreferencesKey("reverse_order")
         val SHOW_FORMAT_BADGE = booleanPreferencesKey("show_format_badge")
         val THUMBNAIL_STYLE = stringPreferencesKey("thumbnail_style")
+        val LIST_LAYOUT_MODE = stringPreferencesKey("list_layout_mode")
         val HIDE_SHORT_CLIPS = booleanPreferencesKey("hide_short_clips")
         val DISABLED_FOLDERS = stringSetPreferencesKey("disabled_folders")
         val AUTO_FLOATING_BUBBLE = booleanPreferencesKey("auto_floating_bubble")
@@ -91,6 +92,10 @@ class PreferencesRepository(private val context: Context) {
             ThumbnailStyle.entries.firstOrNull { it.name == name }
         } ?: ThumbnailStyle.PILL
 
+        val listLayoutMode = prefs[Keys.LIST_LAYOUT_MODE]?.let { name ->
+            TrackListLayoutMode.entries.firstOrNull { it.name == name }
+        } ?: TrackListLayoutMode.NORMAL
+
         val ringColor = prefs[Keys.BUBBLE_RING_COLOR]?.let { name ->
             BubbleRingColor.entries.firstOrNull { it.name == name }
         } ?: BubbleRingColor.MINT
@@ -134,6 +139,7 @@ class PreferencesRepository(private val context: Context) {
                 showFormatBadge = prefs[Keys.SHOW_FORMAT_BADGE] ?: true,
                 thumbnailStyle = thumbStyle,
                 hideShortClips = prefs[Keys.HIDE_SHORT_CLIPS] ?: false,
+                listLayoutMode = listLayoutMode,
             ),
             disabledFolders = prefs[Keys.DISABLED_FOLDERS] ?: emptySet(),
             autoFloatingBubbleOnExit = prefs[Keys.AUTO_FLOATING_BUBBLE] ?: true,
@@ -197,6 +203,10 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setThumbnailStyle(style: ThumbnailStyle) {
         context.sonoraDataStore.edit { it[Keys.THUMBNAIL_STYLE] = style.name }
+    }
+
+    suspend fun setListLayoutMode(mode: TrackListLayoutMode) {
+        context.sonoraDataStore.edit { it[Keys.LIST_LAYOUT_MODE] = mode.name }
     }
 
     suspend fun setHideShortClips(hide: Boolean) {

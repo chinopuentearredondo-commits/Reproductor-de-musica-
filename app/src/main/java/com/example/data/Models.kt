@@ -42,6 +42,20 @@ enum class ThumbnailStyle {
     CIRCLE,
 }
 
+enum class TrackListLayoutMode(val displayName: String) {
+    COMPACT("Lista compacta"),
+    NORMAL("Lista normal"),
+    GRID_3("Cuadrícula 3 columnas"),
+    GRID_2("Cuadrícula grande");
+
+    fun step(zoomIn: Boolean): TrackListLayoutMode {
+        val list = entries
+        val idx = list.indexOf(this)
+        val next = if (zoomIn) (idx + 1).coerceAtMost(list.lastIndex) else (idx - 1).coerceAtLeast(0)
+        return list[next]
+    }
+}
+
 enum class AppThemeStyle(
     val displayName: String,
     val subtitle: String,
@@ -192,6 +206,7 @@ data class ListDisplayOptions(
     val showFormatBadge: Boolean = true,
     val thumbnailStyle: ThumbnailStyle = ThumbnailStyle.PILL,
     val hideShortClips: Boolean = false,
+    val listLayoutMode: TrackListLayoutMode = TrackListLayoutMode.NORMAL,
 )
 
 data class UserPreferences(

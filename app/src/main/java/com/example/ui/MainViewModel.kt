@@ -309,6 +309,10 @@ class MainViewModel(
         viewModelScope.launch { preferences.setThumbnailStyle(style) }
     }
 
+    fun setListLayoutMode(mode: com.example.data.TrackListLayoutMode) {
+        viewModelScope.launch { preferences.setListLayoutMode(mode) }
+    }
+
     fun setHideShortClips(hide: Boolean) {
         viewModelScope.launch { preferences.setHideShortClips(hide) }
     }

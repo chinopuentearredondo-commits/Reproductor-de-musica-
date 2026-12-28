@@ -737,6 +737,7 @@ private fun SonoraMainRoot(
                                 onOpenFolderPicker = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
                                 onCreateDemoTracks = { viewModel.createDemoTracks() },
                                 onOpenSettings = { viewModel.selectTab(NavTab.SETTINGS) },
+                                onChangeListLayoutMode = { viewModel.setListLayoutMode(it) },
                             )
                         }
 
@@ -784,6 +785,7 @@ private fun SonoraMainRoot(
                                 onTrackClick = { track ->
                                     viewModel.playTrackFromList(searchResults, track)
                                 },
+                                onChangeListLayoutMode = { viewModel.setListLayoutMode(it) },
                             )
                         }
 

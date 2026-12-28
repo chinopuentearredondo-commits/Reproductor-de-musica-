@@ -73,9 +73,10 @@ import com.example.data.AudioTrack
 import com.example.data.LibraryViewMode
 import com.example.data.ListDisplayOptions
 import com.example.data.PlaybackUiState
+import com.example.data.TrackListLayoutMode
 import com.example.ui.LibraryHeaderState
+import com.example.ui.components.PinchableTrackList
 import com.example.ui.components.SonoraCategoryBadge
-import com.example.ui.components.SongListRow
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCard
@@ -120,6 +121,7 @@ fun LibraryScreen(
     onOpenFolderPicker: () -> Unit,
     onCreateDemoTracks: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onChangeListLayoutMode: (TrackListLayoutMode) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -349,35 +351,25 @@ fun LibraryScreen(
                     onCreateDemoTracks = onCreateDemoTracks,
                 )
             } else {
-                LazyColumn(
+                val activePlId = header.activePlaylistId
+                PinchableTrackList(
+                    tracks = tracks,
+                    currentTrackId = playback.currentTrack?.id,
+                    isPlaying = playback.isPlaying,
+                    displayOptions = displayOptions,
+                    onChangeLayoutMode = onChangeListLayoutMode,
+                    onTrackClick = onTrackClick,
+                    isSelectionMode = isSelectionMode,
+                    selectedTrackIds = selectedTrackIds,
+                    showRankNumbers = header.activeFilterMostPlayedOnly,
+                    showPlayCount = header.activeFilterMostPlayedOnly,
+                    onRemoveClick = if (activePlId != null) {
+                        { track -> onRemoveFromActivePlaylist(activePlId, track.id) }
+                    } else null,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(top = 4.dp, bottom = 150.dp),
-                ) {
-                    items(
-                        count = tracks.size,
-                        key = { idx -> tracks[idx].id },
-                        contentType = { "song_row" },
-                    ) { index ->
-                        val track = tracks[index]
-                        val activePlId = header.activePlaylistId
-                        SongListRow(
-                            track = track,
-                            isCurrent = playback.currentTrack?.id == track.id,
-                            isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
-                            displayOptions = displayOptions,
-                            isSelectionMode = isSelectionMode,
-                            isSelected = track.id in selectedTrackIds,
-                            rankNumber = if (header.activeFilterMostPlayedOnly) index + 1 else null,
-                            showPlayCount = header.activeFilterMostPlayedOnly,
-                            onRemoveClick = if (activePlId != null) {
-                                { onRemoveFromActivePlaylist(activePlId, track.id) }
-                            } else null,
-                            onClick = { onTrackClick(track) },
-                        )
-                    }
-                }
+                )
             }
         } else {
             // Precompute category stats and grouped collections once per library change (not per scroll/recompose!)

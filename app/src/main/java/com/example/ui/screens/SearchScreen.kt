@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,8 +34,9 @@ import com.example.R
 import com.example.data.AudioTrack
 import com.example.data.ListDisplayOptions
 import com.example.data.PlaybackUiState
+import com.example.data.TrackListLayoutMode
+import com.example.ui.components.PinchableTrackList
 import com.example.ui.components.SonoraCategoryBadge
-import com.example.ui.components.SongListRow
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCard
@@ -56,6 +56,7 @@ fun SearchScreen(
     onQueryChange: (String) -> Unit,
     onSelectFormat: (String) -> Unit,
     onTrackClick: (AudioTrack) -> Unit,
+    onChangeListLayoutMode: (TrackListLayoutMode) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -134,21 +135,17 @@ fun SearchScreen(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp),
         )
 
-        LazyColumn(
+        PinchableTrackList(
+            tracks = results,
+            currentTrackId = playback.currentTrack?.id,
+            isPlaying = playback.isPlaying,
+            displayOptions = displayOptions,
+            onChangeLayoutMode = onChangeListLayoutMode,
+            onTrackClick = onTrackClick,
+            contentPadding = PaddingValues(bottom = 150.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            contentPadding = PaddingValues(bottom = 150.dp),
-        ) {
-            items(results, key = { it.id }, contentType = { "search_song_row" }) { track ->
-                SongListRow(
-                    track = track,
-                    isCurrent = playback.currentTrack?.id == track.id,
-                    isPlaying = playback.isPlaying && playback.currentTrack?.id == track.id,
-                    displayOptions = displayOptions,
-                    onClick = { onTrackClick(track) },
-                )
-            }
-        }
+        )
     }
 }
