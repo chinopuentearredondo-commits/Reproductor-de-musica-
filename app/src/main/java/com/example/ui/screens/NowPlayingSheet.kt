@@ -21,6 +21,7 @@ import androidx.compose.foundation.gestures.awaitTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -152,19 +153,20 @@ fun NowPlayingScreen(
     val dragOffset = remember { Animatable(0f) }
     val dismissOffsetY = remember { Animatable(0f) }
     var isDismissing by remember { mutableStateOf(false) }
+    val effectiveThemeStyle = if (lowPowerMode) AnimatedThemeStyle.NONE else animatedThemeStyle
     val reactiveState = rememberAudioReactiveSnapshot(
-        style = animatedThemeStyle,
-        isPlaying = playback.isPlaying,
+        style = effectiveThemeStyle,
+        isPlaying = playback.isPlaying && !lowPowerMode,
         lowPowerMode = lowPowerMode,
     )
     val uiReactiveState = rememberThrottledReactiveSnapshot(
         source = reactiveState,
-        style = animatedThemeStyle,
-        isPlaying = playback.isPlaying,
+        style = effectiveThemeStyle,
+        isPlaying = playback.isPlaying && !lowPowerMode,
     )
     val reactiveSnap = uiReactiveState.value
-    val rgb = remember(animatedThemeStyle, reactiveSnap) {
-        buildRgbMenuPalette(animatedThemeStyle, reactiveSnap)
+    val rgb = remember(effectiveThemeStyle, reactiveSnap) {
+        buildRgbMenuPalette(effectiveThemeStyle, reactiveSnap)
     }
     val rgbBorderBrush = remember(rgb) {
         if (rgb.isActive) {
@@ -191,18 +193,24 @@ fun NowPlayingScreen(
     ) {
         SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
         ReactiveThemeBackground(
-            style = animatedThemeStyle,
+            style = effectiveThemeStyle,
             snapshotProvider = { reactiveState.value },
         )
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .windowInsetsPadding(WindowInsets.navigationBars),
         ) {
+            val isCompactWindow = maxHeight < 680.dp
+            val isUltraCompact = maxHeight < 520.dp
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = if (isCompactWindow) 14.dp else 20.dp, vertical = if (isCompactWindow) 4.dp else 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
             // Top bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -281,12 +289,13 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.6f))
+            Spacer(modifier = Modifier.height(if (isCompactWindow) 4.dp else 10.dp))
 
-            // Swipeable Hero Album Art + Track Info (swipe left = previous, swipe right = next)
+            // Swipeable Hero Album Art + Track Info (swipe left = next, swipe right = previous)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f)
                     .pointerInput(track.id, swipeThresholdPx, dismissThresholdPx) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = true)
@@ -395,60 +404,80 @@ fun NowPlayingScreen(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.graphicsLayer {
-                        translationX = dragOffset.value * 0.48f
-                        rotationZ = (dragOffset.value / 160f) * 2.2f
-                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationX = dragOffset.value * 0.48f
+                            rotationZ = (dragOffset.value / 160f) * 2.2f
+                        },
                 ) {
-                    Box(
+                    BoxWithConstraints(
                         modifier = Modifier
-                            .size(276.dp)
-                            .shadow(
-                                28.dp,
-                                RoundedCornerShape(34.dp),
-                                ambientColor = if (rgb.isActive) rgb.primary else SonoraIndigoBadge,
-                                spotColor = if (rgb.isActive) rgb.secondary else SonoraMintAccent,
-                            )
-                            .then(
-                                if (rgbBorderBrush != null) {
-                                    Modifier.border(
-                                        width = 2.5.dp,
-                                        brush = rgbBorderBrush,
-                                        shape = RoundedCornerShape(34.dp),
-                                    )
-                                } else Modifier,
-                            ),
+                            .fillMaxWidth()
+                            .weight(1f),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AlbumArtThumbnail(
-                            track = track,
-                            style = ThumbnailStyle.SQUARE,
-                            width = 276.dp,
-                            height = 276.dp,
+                        val coverSide = minOf(maxWidth, maxHeight, 286.dp).coerceAtLeast(96.dp)
+                        Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(34.dp)),
-                        )
+                                .size(coverSide)
+                                .graphicsLayer {
+                                    val snap = reactiveState.value
+                                    val bassScale = if (effectiveThemeStyle != AnimatedThemeStyle.NONE && !snap.isSilent) {
+                                        1f + snap.beat * 0.024f
+                                    } else 1f
+                                    scaleX = bassScale
+                                    scaleY = bassScale
+                                }
+                                .shadow(
+                                    if (isCompactWindow) 14.dp else 28.dp,
+                                    RoundedCornerShape(if (isCompactWindow) 22.dp else 34.dp),
+                                    ambientColor = if (rgb.isActive) rgb.primary else SonoraIndigoBadge,
+                                    spotColor = if (rgb.isActive) rgb.secondary else SonoraMintAccent,
+                                )
+                                .then(
+                                    if (rgbBorderBrush != null) {
+                                        Modifier.border(
+                                            width = 2.5.dp,
+                                            brush = rgbBorderBrush,
+                                            shape = RoundedCornerShape(if (isCompactWindow) 22.dp else 34.dp),
+                                        )
+                                    } else Modifier,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AlbumArtThumbnail(
+                                track = track,
+                                style = ThumbnailStyle.SQUARE,
+                                width = 286.dp,
+                                height = 286.dp,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(if (isCompactWindow) 22.dp else 34.dp)),
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    if (!isUltraCompact) {
+                        Spacer(modifier = Modifier.height(if (isCompactWindow) 6.dp else 14.dp))
 
-                    // Subtle audio format & metadata pill
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SonoraSurfacePill.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
-                    ) {
-                        val yr = if (track.year > 0) " • ${track.year}" else ""
-                        Text(
-                            text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SonoraTextSecondary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        )
+                        // Subtle audio format & metadata pill
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = SonoraSurfacePill.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, SonoraSurfacePillBorder.copy(alpha = 0.5f)),
+                        ) {
+                            val yr = if (track.year > 0) " • ${track.year}" else ""
+                            Text(
+                                text = "${track.format.uppercase()}$yr • ${formatDurationMs(track.durationMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SonoraTextSecondary,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            )
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(if (isCompactWindow) 6.dp else 14.dp))
 
                     // Track Title & Artist with automatic marquee scrolling animation when too long
                     key(track.id) {
@@ -485,31 +514,33 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            if (!isUltraCompact) {
+                Spacer(modifier = Modifier.height(if (isCompactWindow) 4.dp else 10.dp))
 
-            // 5-Star Rating Row (powers "Por puntuación" sorting!)
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                for (star in 1..5) {
-                    val filled = star <= track.rating
-                    IconButton(
-                        onClick = { onSetRating(track.id, if (track.rating == star) 0 else star) },
-                    ) {
-                        Icon(
-                            imageVector = if (filled) Icons.Rounded.Star else Icons.Outlined.StarOutline,
-                            contentDescription = "Puntuar $star estrellas",
-                            tint = if (filled) SonoraAmberStar else SonoraTextMuted,
-                            modifier = Modifier.size(24.dp),
-                        )
+                // 5-Star Rating Row (powers "Por puntuación" sorting!)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for (star in 1..5) {
+                        val filled = star <= track.rating
+                        IconButton(
+                            onClick = { onSetRating(track.id, if (track.rating == star) 0 else star) },
+                        ) {
+                            Icon(
+                                imageVector = if (filled) Icons.Rounded.Star else Icons.Outlined.StarOutline,
+                                contentDescription = "Puntuar $star estrellas",
+                                tint = if (filled) SonoraAmberStar else SonoraTextMuted,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.weight(0.5f))
+            Spacer(modifier = Modifier.height(if (isCompactWindow) 4.dp else 12.dp))
 
             // Animated Ambient Waveform Bar
             NowPlayingWaveStrip(isPlaying = playback.isPlaying && !lowPowerMode)
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(if (isCompactWindow) 4.dp else 8.dp))
 
             // Isolated seekbar + timestamps so 500ms ticks don't recompose artwork or controls
             ClassicSeekSection(
@@ -520,7 +551,7 @@ fun NowPlayingScreen(
                 onSeekTo = onSeekTo,
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(if (isCompactWindow) 6.dp else 16.dp))
 
             // Main Transport Controls
             Row(
@@ -658,7 +689,8 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(if (isCompactWindow) 6.dp else 10.dp))
+            }
         }
     }
 }

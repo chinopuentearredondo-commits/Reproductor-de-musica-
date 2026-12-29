@@ -58,6 +58,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -71,6 +72,7 @@ import com.example.ai.MusicAiViewModel
 import com.example.ai.configureAppCheck
 import com.example.connections.ConnectionsViewModel
 import com.example.connections.YtdlnisConnector
+import com.example.data.AnimatedThemeStyle
 import com.example.data.LyricsRepository
 import com.example.updates.UpdateViewModel
 import com.example.data.NavTab
@@ -84,10 +86,12 @@ import com.example.ui.components.FloatingBubbleOverlay
 import com.example.ui.components.FolderPickerSheet
 import com.example.ui.components.ListOptionsBottomSheet
 import com.example.ui.components.MiniPlayerBar
+import com.example.ui.components.ReactiveThemeBackground
 import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.SonoraContextMenuDialog
 import com.example.ui.components.clearCustomBackgroundFiles
+import com.example.ui.components.rememberAudioReactiveSnapshot
 import com.example.ui.components.saveCustomBackgroundImage
 import com.example.ui.screens.AddToPlaylistBottomSheet
 import com.example.ui.screens.BubbleCustomizerBottomSheet
@@ -455,6 +459,8 @@ private fun SonoraMainRoot(
     val equalizer by viewModel.equalizerState.collectAsStateWithLifecycle()
     val dialogs by viewModel.dialogs.collectAsStateWithLifecycle()
     val hasPermission by viewModel.hasPermission.collectAsStateWithLifecycle()
+    val hasCompletedInitialLoad by viewModel.hasCompletedInitialLoad.collectAsStateWithLifecycle()
+    val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
     val isSelectionMode by viewModel.isSelectionMode.collectAsStateWithLifecycle()
     val selectedTrackIds by viewModel.selectedTrackIds.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -648,10 +654,21 @@ private fun SonoraMainRoot(
         allRawTracks.map { it.format.uppercase() }.distinct().sorted()
     }
 
-    // Customizable background (theme gradient, preset wallpaper, or user gallery photo)
+    // Customizable background (theme gradient, preset wallpaper, or user gallery photo) + subtle rhythm layer
     val isLowPowerMode = prefs.performanceConfig.gameModeEnabled
+    val mainEffectiveTheme = if (isLowPowerMode) AnimatedThemeStyle.NONE else prefs.animatedThemeStyle
+    val mainReactiveState = rememberAudioReactiveSnapshot(
+        style = mainEffectiveTheme,
+        isPlaying = playback.isPlaying && !isLowPowerMode,
+        lowPowerMode = isLowPowerMode,
+    )
     Box(modifier = Modifier.fillMaxSize()) {
         SonoraBackgroundLayer(config = prefs.backgroundConfig, lowPowerMode = isLowPowerMode)
+        ReactiveThemeBackground(
+            style = mainEffectiveTheme,
+            snapshotProvider = { mainReactiveState.value },
+            modifier = Modifier.alpha(0.48f),
+        )
 
         Scaffold(
             containerColor = Color.Transparent,
@@ -690,6 +707,7 @@ private fun SonoraMainRoot(
                                 displayOptions = prefs.displayOptions,
                                 playback = playback,
                                 hasPermission = hasPermission,
+                                isInitialLoading = !hasCompletedInitialLoad || (isScanning && allRawTracks.isEmpty()),
                                 isSelectionMode = isSelectionMode,
                                 selectedTrackIds = selectedTrackIds,
                                 onBackToCategories = { viewModel.navigateLibraryCategories() },
@@ -1007,6 +1025,7 @@ private fun SonoraMainRoot(
                     playback = playback,
                     config = prefs.bubbleConfig,
                     positionMsFlow = viewModel.playbackPositionMs,
+                    rhythmReactive = !isLowPowerMode,
                     onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
                     onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                     onSkipPrevious = { viewModel.playbackController.skipPrevious() },
@@ -1337,6 +1356,7 @@ private fun SonoraMainRoot(
                 currentTrack = playback.currentTrack,
                 isPlaying = playback.isPlaying,
                 progress = progress,
+                rhythmReactive = !isLowPowerMode,
                 onUpdateConfig = { transform -> viewModel.updateBubbleConfig(transform) },
                 onResetConfig = { viewModel.resetBubbleConfig() },
                 onDismiss = { showBubbleCustomizer = false },

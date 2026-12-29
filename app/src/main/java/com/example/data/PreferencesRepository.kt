@@ -290,7 +290,7 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.EQ_TREBLE_BOOST] = config.trebleBoost.coerceIn(0, 100)
             prefs[Keys.EQ_TONE_ENABLED] = config.toneEnabled
             prefs[Keys.EQ_LIMITER_ENABLED] = config.limiterEnabled
-            prefs[Keys.EQ_PREAMP_DB] = config.preampDb.coerceIn(-12f, 12f)
+            prefs[Keys.EQ_PREAMP_DB] = config.preampDb.coerceIn(-12f, 6f)
             prefs[Keys.EQ_VIRTUALIZER] = config.virtualizer.coerceIn(0, 100)
             prefs[Keys.EQ_REVERB_ENABLED] = config.reverbEnabled
             prefs[Keys.EQ_REVERB_PRESET] = config.reverbPreset.name
@@ -396,7 +396,7 @@ class PreferencesRepository(private val context: Context) {
                         CustomEqPreset(
                             name = name,
                             bandsMb = bands,
-                            preampDb = obj.optDouble("preamp", 0.0).toFloat().coerceIn(-12f, 12f),
+                            preampDb = obj.optDouble("preamp", 0.0).toFloat().coerceIn(-12f, 6f),
                             bassBoost = obj.optInt("bass", 0).coerceIn(0, 100),
                             trebleBoost = obj.optInt("treble", 0).coerceIn(0, 100),
                             toneEnabled = obj.optBoolean("tone", false),

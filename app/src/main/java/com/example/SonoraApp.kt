@@ -12,6 +12,8 @@ import com.example.data.PreferencesRepository
 import com.example.data.SonoraRepository
 import com.example.data.db.SonoraDatabase
 import com.example.playback.PlaybackController
+import com.example.ui.components.TrackArtKeyer
+import com.example.ui.components.TrackArtworkFetcher
 
 class SonoraApp : Application(), ImageLoaderFactory {
     val database: SonoraDatabase by lazy { SonoraDatabase.getInstance(this) }
@@ -37,16 +39,20 @@ class SonoraApp : Application(), ImageLoaderFactory {
 
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
+            .components {
+                add(TrackArtKeyer())
+                add(TrackArtworkFetcher.Factory(this@SonoraApp))
+            }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    // Cap Coil memory cache at 12% so heavy games retain maximum RAM
-                    .maxSizePercent(0.12)
+                    // Balanced 20% cache for smooth fast scrolling & pinch-to-zoom without GC thrashing
+                    .maxSizePercent(0.20)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(32L * 1024L * 1024L) // 32 MB cap
+                    .maxSizeBytes(64L * 1024L * 1024L) // 64 MB cap
                     .build()
             }
             .allowHardware(true)

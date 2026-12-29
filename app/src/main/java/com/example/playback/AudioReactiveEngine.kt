@@ -193,30 +193,30 @@ object AudioReactiveEngine {
         val rmsBass = sqrt(sumBass * invN).toFloat()
         val rmsTreble = sqrt(sumTreble * invN).toFloat()
 
-        // Scale musical RMS ranges cleanly into 0..1
-        val rawVol = (rmsAll * 3.1f).coerceIn(0f, 1f)
-        val rawBass = (rmsBass * 4.4f).coerceIn(0f, 1f)
-        val rawTreble = (rmsTreble * 3.2f).coerceIn(0f, 1f)
-        val rawMid = ((rawVol * 1.15f) - (rawBass * 0.35f) - (rawTreble * 0.25f)).coerceIn(0f, 1f)
+        // Scale musical RMS ranges with high sensitivity so quiet intros, vocals & heavy drops all read vividly
+        val rawVol = (rmsAll * 4.2f).coerceIn(0f, 1f)
+        val rawBass = (rmsBass * 5.8f).coerceIn(0f, 1f)
+        val rawTreble = (rmsTreble * 4.4f).coerceIn(0f, 1f)
+        val rawMid = ((rawVol * 1.25f) - (rawBass * 0.30f) - (rawTreble * 0.22f)).coerceIn(0f, 1f)
 
-        // Dynamic baseline for bass kick detection
-        avgBass = avgBass * 0.94f + rawBass * 0.06f
-        val kickExcess = (rawBass - avgBass * 1.18f).coerceAtLeast(0f)
-        val rawBeat = if (rawBass > 0.14f) min(1f, kickExcess * 4.2f) else 0f
+        // Responsive dynamic baseline for punchy kick/drop detection across all genres
+        avgBass = avgBass * 0.90f + rawBass * 0.10f
+        val kickExcess = (rawBass - avgBass * 1.10f).coerceAtLeast(0f)
+        val rawBeat = if (rawBass > 0.09f) min(1f, kickExcess * 5.2f) else 0f
 
-        // Fast attack, smooth decay envelopes
-        smoothVol = if (rawVol > smoothVol) smoothVol * 0.35f + rawVol * 0.65f else smoothVol * 0.80f + rawVol * 0.20f
-        smoothBass = if (rawBass > smoothBass) smoothBass * 0.25f + rawBass * 0.75f else smoothBass * 0.78f + rawBass * 0.22f
-        smoothMid = if (rawMid > smoothMid) smoothMid * 0.35f + rawMid * 0.65f else smoothMid * 0.82f + rawMid * 0.18f
-        smoothTreble = if (rawTreble > smoothTreble) smoothTreble * 0.30f + rawTreble * 0.70f else smoothTreble * 0.82f + rawTreble * 0.18f
-        smoothBeat = if (rawBeat > smoothBeat) rawBeat else smoothBeat * 0.74f
+        // Crisp attack, smooth musical decay envelopes
+        smoothVol = if (rawVol > smoothVol) smoothVol * 0.22f + rawVol * 0.78f else smoothVol * 0.74f + rawVol * 0.26f
+        smoothBass = if (rawBass > smoothBass) smoothBass * 0.16f + rawBass * 0.84f else smoothBass * 0.72f + rawBass * 0.28f
+        smoothMid = if (rawMid > smoothMid) smoothMid * 0.24f + rawMid * 0.76f else smoothMid * 0.76f + rawMid * 0.24f
+        smoothTreble = if (rawTreble > smoothTreble) smoothTreble * 0.20f + rawTreble * 0.80f else smoothTreble * 0.76f + rawTreble * 0.24f
+        smoothBeat = if (rawBeat > smoothBeat) rawBeat else smoothBeat * 0.68f
 
         volumeLevel = smoothVol
         bassLevel = smoothBass
         midLevel = smoothMid
         trebleLevel = smoothTreble
         beatPulse = smoothBeat
-        isSilent = smoothVol < 0.032f && abs(rawVol) < 0.03f
+        isSilent = smoothVol < 0.015f && abs(rawVol) < 0.015f
         lastUpdateNanos = System.nanoTime()
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
@@ -56,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.AnimatedThemeStyle
 import com.example.data.AudioTrack
 import com.example.data.BubbleRingColor
 import com.example.data.FloatingBubbleConfig
@@ -66,6 +68,7 @@ import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceSheet
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.graphicsLayer
 
 /**
  * Reusable pure circular spinning album-art bubble visual used for BOTH
@@ -77,8 +80,14 @@ fun CircularSpinningBubble(
     isPlaying: Boolean,
     progress: Float,
     config: FloatingBubbleConfig,
+    rhythmReactive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val reactiveState = rememberAudioReactiveSnapshot(
+        style = if (rhythmReactive && isPlaying) AnimatedThemeStyle.BASS_PULSE else AnimatedThemeStyle.NONE,
+        isPlaying = isPlaying && rhythmReactive,
+        lowPowerMode = false,
+    )
     var angle by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isPlaying, config.spinSpeed) {
         if (!isPlaying || config.spinSpeed <= 0.01f) return@LaunchedEffect
@@ -108,6 +117,14 @@ fun CircularSpinningBubble(
     Box(
         modifier = modifier
             .size(outerSize)
+            .graphicsLayer {
+                if (rhythmReactive && isPlaying) {
+                    val snap = reactiveState.value
+                    val scale = if (!snap.isSilent) 1f + snap.beat * 0.075f + snap.bass * 0.025f else 1f
+                    scaleX = scale
+                    scaleY = scale
+                }
+            }
             .alpha(config.opacity.coerceIn(0.2f, 1.0f))
             .shadow(12.dp, CircleShape, ambientColor = ringColor, spotColor = ringColor)
             .clip(CircleShape)
@@ -165,6 +182,16 @@ fun CircularSpinningBubble(
                     style = Stroke(width = borderW.toPx()),
                 )
             }
+            if (rhythmReactive && isPlaying) {
+                val snap = reactiveState.value
+                if (!snap.isSilent && (snap.beat > 0.04f || snap.bass > 0.1f)) {
+                    val glowCol = if (config.ringColor != BubbleRingColor.NONE) ringColor else SonoraMintAccent
+                    drawCircle(
+                        color = glowCol.copy(alpha = (snap.beat * 0.55f + snap.bass * 0.30f).coerceIn(0f, 0.85f)),
+                        style = Stroke(width = (borderW + (1.5f + snap.beat * 3f).dp).toPx()),
+                    )
+                }
+            }
         }
     }
 }
@@ -183,6 +210,7 @@ fun FloatingBubbleOverlay(
     onSkipNext: () -> Unit,
     onDismiss: () -> Unit,
     positionMsFlow: StateFlow<Long>? = null,
+    rhythmReactive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val visible = playback.isInAppBubbleVisible && playback.currentTrack != null
@@ -217,8 +245,9 @@ fun FloatingBubbleOverlay(
             }
 
             val isOnRightHalf = offsetX.value > maxXPx / 2f
+            val nearBottom = offsetY.value > maxYPx - with(density) { 68.dp.toPx() }
 
-            Row(
+            Column(
                 modifier = Modifier
                     .offset {
                         IntOffset(
@@ -227,10 +256,10 @@ fun FloatingBubbleOverlay(
                         )
                     }
                     .testTag("floating_in_app_bubble"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalAlignment = if (isOnRightHalf) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (expanded && isOnRightHalf) {
+                if (expanded && nearBottom) {
                     CompactBubbleControlsPill(
                         isPlaying = playback.isPlaying,
                         onPrev = onSkipPrevious,
@@ -292,10 +321,11 @@ fun FloatingBubbleOverlay(
                         isPlaying = playback.isPlaying,
                         progress = bubbleProgress,
                         config = config,
+                        rhythmReactive = rhythmReactive,
                     )
                 }
 
-                if (expanded && !isOnRightHalf) {
+                if (expanded && !nearBottom) {
                     CompactBubbleControlsPill(
                         isPlaying = playback.isPlaying,
                         onPrev = onSkipPrevious,

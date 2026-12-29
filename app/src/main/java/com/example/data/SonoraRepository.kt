@@ -31,6 +31,9 @@ class SonoraRepository(
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    private val _hasCompletedInitialLoad = MutableStateFlow(false)
+    val hasCompletedInitialLoad: StateFlow<Boolean> = _hasCompletedInitialLoad.asStateFlow()
+
     private val _hasPermission = MutableStateFlow(scanner.hasAudioPermission())
     val hasPermission: StateFlow<Boolean> = _hasPermission.asStateFlow()
 
@@ -153,6 +156,10 @@ class SonoraRepository(
         _hasPermission.value = scanner.hasAudioPermission()
     }
 
+    fun markInitialLoadComplete() {
+        _hasCompletedInitialLoad.value = true
+    }
+
     suspend fun rescanAll(): Int {
         _isScanning.value = true
         return try {
@@ -162,6 +169,7 @@ class SonoraRepository(
             ms.size
         } finally {
             _isScanning.value = false
+            _hasCompletedInitialLoad.value = true
         }
     }
 

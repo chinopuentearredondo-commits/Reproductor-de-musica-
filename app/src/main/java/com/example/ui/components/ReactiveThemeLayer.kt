@@ -150,15 +150,15 @@ fun rememberAudioReactiveSnapshot(
                 val targetBeat = if (isPlaying && !stale) AudioReactiveEngine.beatPulse else 0f
                 val silent = !isPlaying || stale || AudioReactiveEngine.isSilent
 
-                // Fast response on rises, smooth silky fade on drops & silence
-                sBass += (targetBass - sBass) * if (targetBass > sBass) 0.42f else 0.14f
-                sMid += (targetMid - sMid) * if (targetMid > sMid) 0.36f else 0.15f
-                sTreble += (targetTreble - sTreble) * if (targetTreble > sTreble) 0.38f else 0.16f
-                sVol += (targetVol - sVol) * if (targetVol > sVol) 0.38f else 0.12f
-                sBeat += (targetBeat - sBeat) * if (targetBeat > sBeat) 0.55f else 0.16f
+                // Crisp response on kicks & rises, smooth silky fade on drops & silence
+                sBass += (targetBass - sBass) * if (targetBass > sBass) 0.52f else 0.16f
+                sMid += (targetMid - sMid) * if (targetMid > sMid) 0.44f else 0.17f
+                sTreble += (targetTreble - sTreble) * if (targetTreble > sTreble) 0.46f else 0.18f
+                sVol += (targetVol - sVol) * if (targetVol > sVol) 0.46f else 0.14f
+                sBeat += (targetBeat - sBeat) * if (targetBeat > sBeat) 0.64f else 0.18f
 
-                val energy = (sVol * 0.6f + sBass * 0.4f).coerceIn(0f, 1f)
-                val phaseSpeed = if (silent) 0.6f else (1.1f + energy * 3.8f)
+                val energy = (sVol * 0.55f + sBass * 0.45f).coerceIn(0f, 1f)
+                val phaseSpeed = if (silent) 0.5f else (1.25f + energy * 4.4f + sBeat * 1.4f)
                 phase = (phase + dt * phaseSpeed) % (2f * PI.toFloat() * 10f)
 
                 val hueSpeed = if (style == AnimatedThemeStyle.RGB_FULL) {
@@ -256,7 +256,7 @@ fun ReactiveThemeBackground(
             AnimatedThemeStyle.BASS_PULSE -> {
                 val center = Offset(cx, h * 0.34f)
                 val baseRadius = minOf(w, h) * 0.24f
-                val maxGlow = if (snap.isSilent) 0.06f else (0.14f + snap.bass * 0.36f + snap.beat * 0.16f)
+                val maxGlow = if (snap.isSilent) 0.06f else (0.16f + snap.bass * 0.42f + snap.beat * 0.22f).coerceAtMost(0.72f)
 
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -299,7 +299,7 @@ fun ReactiveThemeBackground(
 
             AnimatedThemeStyle.SONIC_AURORA -> {
                 val lift = h * (0.18f + energy * 0.26f)
-                val alphaBoost = if (snap.isSilent) 0.08f else (0.18f + energy * 0.34f + snap.beat * 0.10f)
+                val alphaBoost = if (snap.isSilent) 0.08f else (0.20f + energy * 0.38f + snap.beat * 0.16f).coerceAtMost(0.72f)
                 val p = snap.phase
 
                 val topGlowCenter = Offset(
@@ -412,7 +412,7 @@ fun ReactiveThemeBackground(
 
             AnimatedThemeStyle.RGB_FULL -> {
                 val rgb = buildRgbMenuPalette(style, snap)
-                val pulse = if (snap.isSilent) 0.14f else (0.20f + energy * 0.30f + snap.beat * 0.16f)
+                val pulse = if (snap.isSilent) 0.14f else (0.22f + energy * 0.34f + snap.beat * 0.20f).coerceAtMost(0.72f)
 
                 // Sweeping top RGB glow
                 drawCircle(

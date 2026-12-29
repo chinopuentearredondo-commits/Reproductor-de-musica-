@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -116,6 +117,34 @@ fun PinchableTrackList(
         }
     }
 
+    val listState = rememberLazyListState()
+    var initialScrollDoneForId by remember { mutableStateOf<String?>(null) }
+
+    // Scroll to the active track automatically when opening the list and whenever the track changes
+    LaunchedEffect(currentTrackId, tracks.size, mode) {
+        val targetId = currentTrackId ?: return@LaunchedEffect
+        if (tracks.isEmpty()) return@LaunchedEffect
+        val trackIdx = tracks.indexOfFirst { it.id == targetId }
+        if (trackIdx < 0) return@LaunchedEffect
+        val rowIdx = when (mode) {
+            TrackListLayoutMode.GRID_2 -> trackIdx / 2
+            TrackListLayoutMode.GRID_3 -> trackIdx / 3
+            else -> trackIdx
+        }
+        val alreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == rowIdx }
+        if (initialScrollDoneForId == null) {
+            initialScrollDoneForId = targetId
+            if (!alreadyVisible) {
+                runCatching { listState.scrollToItem(rowIdx) }
+            }
+        } else if (initialScrollDoneForId != targetId) {
+            initialScrollDoneForId = targetId
+            if (!alreadyVisible) {
+                runCatching { listState.animateScrollToItem(rowIdx) }
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .pointerInput(Unit) {
@@ -169,6 +198,7 @@ fun PinchableTrackList(
             .testTag("pinchable_track_list"),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = contentPadding,
         ) {

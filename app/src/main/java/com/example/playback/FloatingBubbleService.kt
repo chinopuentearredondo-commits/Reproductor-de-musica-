@@ -40,6 +40,7 @@ import com.example.data.AudioTrack
 import com.example.data.BubbleRingColor
 import com.example.data.FloatingBubbleConfig
 import com.example.data.PlaybackUiState
+import com.example.ui.components.TrackArtworkFetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -83,18 +84,32 @@ class FloatingBubbleService : Service() {
         override fun run() {
             val bubble = bubbleView ?: return
             val speed = currentConfig.spinSpeed
-            if (!isPlaying || !isScreenInteractive || speed <= 0.01f) {
+            if (!isPlaying || !isScreenInteractive) {
+                bubble.setRhythmEnergy(0f, 0f)
                 return
             }
             val now = System.currentTimeMillis()
-            val dt = if (lastSpinTickMs > 0L) (now - lastSpinTickMs).coerceIn(16L, 200L) else 50L
+            val dt = if (lastSpinTickMs > 0L) (now - lastSpinTickMs).coerceIn(16L, 200L) else 40L
             lastSpinTickMs = now
-            // Degrees per ms: 1 full turn takes (12_000 / speed) ms
-            val degPerMs = 360f / (12_000f / speed).coerceIn(2200f, 45_000f)
-            currentAngle = (currentAngle + degPerMs * dt) % 360f
-            bubble.setSpinAngle(currentAngle)
-            // Throttled low-FPS smooth spin: ~15 FPS in Game Mode, ~20 FPS normal (zero strain on games)
-            val frameDelayMs = if (isGameMode) 66L else 50L
+            if (speed > 0.01f) {
+                // Degrees per ms: 1 full turn takes (12_000 / speed) ms
+                val degPerMs = 360f / (12_000f / speed).coerceIn(2200f, 45_000f)
+                currentAngle = (currentAngle + degPerMs * dt) % 360f
+                bubble.setSpinAngle(currentAngle)
+            }
+            // Music-reactive pulsing glow (automatically disabled in Game Mode to save resources!)
+            if (!isGameMode) {
+                val stale = (System.nanoTime() - AudioReactiveEngine.lastUpdateNanos) > 400_000_000L
+                if (!stale && !AudioReactiveEngine.isSilent) {
+                    bubble.setRhythmEnergy(AudioReactiveEngine.bassLevel, AudioReactiveEngine.beatPulse)
+                } else {
+                    bubble.setRhythmEnergy(0f, 0f)
+                }
+            } else {
+                bubble.setRhythmEnergy(0f, 0f)
+            }
+            // ~15 FPS in Game Mode, ~28 FPS normal for crisp beat response
+            val frameDelayMs = if (isGameMode) 66L else 36L
             mainHandler.postDelayed(this, frameDelayMs)
         }
     }
@@ -272,8 +287,8 @@ class FloatingBubbleService : Service() {
         layoutParams = params
 
         val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
             alpha = currentConfig.opacity
         }
 
@@ -299,8 +314,8 @@ class FloatingBubbleService : Service() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply {
-                marginStart = dp(6f)
-                marginEnd = dp(6f)
+                topMargin = dp(6f)
+                bottomMargin = dp(6f)
             }
         }
 
@@ -440,20 +455,35 @@ class FloatingBubbleService : Service() {
 
         isExpanded = !isExpanded
         container.removeAllViews()
+        val isOnRightHalf = lp.x > (safe.minX + safe.maxX) / 2
+        val bubbleLp = LinearLayout.LayoutParams(sizePx, sizePx).apply {
+            gravity = if (isOnRightHalf) Gravity.END else Gravity.START
+        }
+        val pillLp = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        ).apply {
+            gravity = if (isOnRightHalf) Gravity.END else Gravity.START
+            topMargin = dp(6f)
+            bottomMargin = dp(6f)
+        }
+        container.gravity = if (isOnRightHalf) Gravity.END else Gravity.START
+
         if (isExpanded) {
-            val isOnRightHalf = lp.x > (safe.minX + safe.maxX) / 2
+            val nearBottom = lp.y > safe.maxY - dp(68f)
             pill.visibility = View.VISIBLE
-            if (isOnRightHalf) {
-                container.addView(pill)
-                container.addView(bubble)
+            if (nearBottom) {
+                container.addView(pill, pillLp)
+                container.addView(bubble, bubbleLp)
             } else {
-                container.addView(bubble)
-                container.addView(pill)
+                // Anchor controls DIRECTLY BELOW the bubble so the bubble stays put!
+                container.addView(bubble, bubbleLp)
+                container.addView(pill, pillLp)
             }
         } else {
             pill.visibility = View.GONE
-            container.addView(bubble)
-            container.addView(pill)
+            container.addView(bubble, bubbleLp)
+            container.addView(pill, pillLp)
         }
         runCatching { windowManager?.updateViewLayout(container, lp) }
     }
@@ -506,13 +536,13 @@ class FloatingBubbleService : Service() {
     }
 
     private fun loadTrackBitmap(track: AudioTrack?): Bitmap? {
-        if (track?.albumArtUri != null) {
-            runCatching {
-                contentResolver.openInputStream(Uri.parse(track.albumArtUri))?.use { stream ->
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                    BitmapFactory.decodeStream(stream, null, opts)?.let { return it }
-                }
-            }
+        if (track != null) {
+            TrackArtworkFetcher.loadTrackArtworkBitmap(
+                context = this,
+                contentUri = track.contentUri,
+                albumArtUri = track.albumArtUri,
+                targetPx = 256,
+            )?.let { return it }
         }
         val fallbackRes = if (track != null && abs(track.id.hashCode()) % 2 == 0) {
             R.drawable.img_album_fallback_emerald
@@ -528,12 +558,12 @@ class FloatingBubbleService : Service() {
     private fun stopSpinLoop() {
         mainHandler.removeCallbacks(spinRunnable)
         lastSpinTickMs = 0L
+        bubbleView?.setRhythmEnergy(0f, 0f)
     }
 
     private fun startOrUpdateSpin() {
         stopSpinLoop()
-        val speed = currentConfig.spinSpeed
-        if (!isPlaying || !isScreenInteractive || speed <= 0.01f) {
+        if (!isPlaying || !isScreenInteractive) {
             return
         }
         lastSpinTickMs = System.currentTimeMillis()
@@ -633,6 +663,11 @@ private class CircularBubbleView(context: Context) : View(context) {
     private var config = FloatingBubbleConfig()
     private var spinAngle = 0f
     private var progress = 0f
+    private var bassEnergy = 0f
+    private var beatEnergy = 0f
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+    }
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
@@ -694,15 +729,29 @@ private class CircularBubbleView(context: Context) : View(context) {
         }
     }
 
+    fun setRhythmEnergy(bass: Float, beat: Float) {
+        val nextBass = bass.coerceIn(0f, 1f)
+        val nextBeat = beat.coerceIn(0f, 1f)
+        if (abs(nextBass - bassEnergy) > 0.02f || abs(nextBeat - beatEnergy) > 0.02f) {
+            bassEnergy = nextBass
+            beatEnergy = nextBeat
+            invalidate()
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width / 2f
         val cy = height / 2f
         val borderPx = dpF(config.borderWidthDp)
         val progressPx = if (config.showProgressRing) dpF(2.5f) else 0f
-        val outerInset = (borderPx.coerceAtLeast(progressPx) / 2f) + dpF(2f)
+        val outerInset = (borderPx.coerceAtLeast(progressPx) / 2f) + dpF(3f)
         val outerRadius = (min(width, height) / 2f) - outerInset
         if (outerRadius <= 0f) return
+
+        val pulseScale = 1f + beatEnergy * 0.055f + bassEnergy * 0.025f
+        canvas.save()
+        canvas.scale(pulseScale, pulseScale, cx, cy)
 
         val artRadius = (outerRadius - borderPx * 0.65f - dpF(1f)).coerceAtLeast(1f)
 
@@ -753,5 +802,20 @@ private class CircularBubbleView(context: Context) : View(context) {
                 canvas.drawArc(arcRect, -90f, 360f * progress, false, progressPaint)
             }
         }
+
+        // Music-reactive outer rhythm halo (only drawn when beat/bass > 0, i.e., NOT in Game Mode)
+        if (beatEnergy > 0.04f || bassEnergy > 0.08f) {
+            val haloAlpha = ((bassEnergy * 0.40f + beatEnergy * 0.50f) * 255f).toInt().coerceIn(0, 210)
+            val baseHaloColor = if (config.ringColor != BubbleRingColor.NONE) ringColorInt else Color.parseColor("#6FE3A8")
+            glowPaint.color = Color.argb(
+                haloAlpha,
+                Color.red(baseHaloColor),
+                Color.green(baseHaloColor),
+                Color.blue(baseHaloColor),
+            )
+            glowPaint.strokeWidth = dpF(2f + beatEnergy * 3.5f)
+            canvas.drawCircle(cx, cy, outerRadius + dpF(1.2f), glowPaint)
+        }
+        canvas.restore()
     }
 }

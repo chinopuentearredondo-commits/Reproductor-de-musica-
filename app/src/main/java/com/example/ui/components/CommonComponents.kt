@@ -203,15 +203,27 @@ fun AlbumArtThumbnail(
             .background(SonoraSurfacePill),
         contentAlignment = Alignment.Center,
     ) {
-        if (track?.albumArtUri != null) {
+        if (track != null && (track.contentUri.isNotBlank() || track.albumArtUri != null)) {
             val context = LocalContext.current
             val density = androidx.compose.ui.platform.LocalDensity.current
-            val widthPx = with(density) { actualWidth.roundToPx().coerceIn(64, 960) }
-            val heightPx = with(density) { actualHeight.roundToPx().coerceIn(64, 960) }
-            val request = remember(context, track.albumArtUri, widthPx, heightPx) {
+            val requestedPx = with(density) { maxOf(actualWidth, actualHeight).roundToPx() }
+            // Snap to 3 stable size tiers so pinch-to-zoom between NORMAL/GRID_3/GRID_2 avoids re-decoding bitmaps
+            val bucketPx = when {
+                requestedPx <= 180 -> 160
+                requestedPx <= 460 -> 360
+                else -> 768
+            }
+            val model = remember(track.id, track.contentUri, track.albumArtUri) {
+                TrackArtModel(
+                    trackId = track.id,
+                    contentUri = track.contentUri,
+                    albumArtUri = track.albumArtUri,
+                )
+            }
+            val request = remember(context, model, bucketPx) {
                 ImageRequest.Builder(context)
-                    .data(track.albumArtUri)
-                    .size(widthPx, heightPx)
+                    .data(model)
+                    .size(bucketPx, bucketPx)
                     .crossfade(false)
                     .build()
             }

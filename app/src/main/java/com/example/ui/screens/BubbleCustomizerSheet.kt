@@ -78,6 +78,7 @@ fun BubbleCustomizerBottomSheet(
     onUpdateConfig: ((FloatingBubbleConfig) -> FloatingBubbleConfig) -> Unit,
     onResetConfig: () -> Unit,
     onDismiss: () -> Unit,
+    rhythmReactive: Boolean = true,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -162,6 +163,7 @@ fun BubbleCustomizerBottomSheet(
                         isPlaying = true, // always animate live inside preview
                         progress = if (progress > 0f) progress else 0.65f,
                         config = config,
+                        rhythmReactive = rhythmReactive,
                     )
                 }
             }

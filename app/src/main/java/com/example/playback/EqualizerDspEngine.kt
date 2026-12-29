@@ -43,7 +43,7 @@ object SonoraEqEngine {
     const val MIN_MB: Short = -1500
     const val MAX_MB: Short = 1500
     const val MIN_PREAMP_DB: Float = -12f
-    const val MAX_PREAMP_DB: Float = 12f
+    const val MAX_PREAMP_DB: Float = 6f
 
     val presets: List<EqPreset> = listOf(
         EqPreset("Plano", listOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0), bassBoost = 0, trebleBoost = 0, preampDb = 0f),
@@ -315,6 +315,9 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
     private var balanceGainR = 1f
     private var monoEnabled = false
     private var limiterEnabled = true
+    private var limiterGain = 1f
+    private var limiterAttack = 0.02f
+    private var limiterRelease = 0.00028f
     private var reverbActive = false
     private var reverbFeedback = 0.5f
     private var reverbDamp = 0.5f
@@ -342,12 +345,14 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
     override fun onFlush() {
         bank.clearState()
         reverb.clear()
+        limiterGain = 1f
         AudioReactiveEngine.reset()
     }
 
     override fun onReset() {
         bank.clearState()
         reverb.clear()
+        limiterGain = 1f
         lastVersion = -1
         AudioReactiveEngine.reset()
     }
@@ -385,7 +390,12 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
         if (currentVer == lastVersion) return
         lastVersion = currentVer
         val cfg = SonoraEqEngine.getConfig()
-        preampLinear = 10.0.pow(cfg.preampDb.toDouble() / 20.0).toFloat()
+        val safePreampDb = cfg.preampDb.coerceIn(SonoraEqEngine.MIN_PREAMP_DB, SonoraEqEngine.MAX_PREAMP_DB)
+        preampLinear = 10.0.pow(safePreampDb.toDouble() / 20.0).toFloat()
+        val sr = inputAudioFormat.sampleRate.coerceAtLeast(8000).toFloat()
+        // ~1.5 ms fast attack, ~90 ms smooth release for transparent, pump-free limiting
+        limiterAttack = (1f / (0.0015f * sr)).coerceIn(0.005f, 0.2f)
+        limiterRelease = (1f / (0.090f * sr)).coerceIn(0.00005f, 0.01f)
         virtualizerMix = (cfg.virtualizer / 100f) * 0.55f
         monoEnabled = cfg.monoEnabled
         limiterEnabled = cfg.limiterEnabled
@@ -522,6 +532,18 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
                 l *= gL
                 r *= gR
 
+                if (limit) {
+                    val peak = maxOf(abs(l), abs(r))
+                    val targetGain = if (peak > 0.86f) (0.86f / peak) else 1f
+                    limiterGain = if (targetGain < limiterGain) {
+                        limiterGain + (targetGain - limiterGain) * limiterAttack
+                    } else {
+                        limiterGain + (targetGain - limiterGain) * limiterRelease
+                    }
+                    l *= limiterGain
+                    r *= limiterGain
+                }
+
                 outputBuffer.putShort(sampleToShort(l, limit))
                 outputBuffer.putShort(sampleToShort(r, limit))
             }
@@ -554,13 +576,13 @@ class SonoraEqualizerAudioProcessor : BaseAudioProcessor() {
     private fun sampleToShort(sample: Float, softLimit: Boolean): Short {
         val out = if (softLimit) {
             when {
-                sample > 0.90f -> {
-                    val d = sample - 0.90f
-                    0.90f + 0.10f * (d / (0.10f + d))
+                sample > 0.94f -> {
+                    val d = sample - 0.94f
+                    0.94f + 0.055f * (d / (0.08f + d))
                 }
-                sample < -0.90f -> {
-                    val d = -sample - 0.90f
-                    -0.90f - 0.10f * (d / (0.10f + d))
+                sample < -0.94f -> {
+                    val d = -sample - 0.94f
+                    -0.94f - 0.055f * (d / (0.08f + d))
                 }
                 else -> sample
             }

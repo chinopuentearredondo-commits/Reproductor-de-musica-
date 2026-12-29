@@ -525,8 +525,9 @@ private fun EqTenBandConsole(
         Spacer(modifier = Modifier.height(6.dp))
 
         // Live frequency response curve bar
+        val bandsMb = remember(bands) { bands.map { it.levelMb.toInt() } }
         EqResponseCurveBar(
-            bandsMb = bands.map { it.levelMb.toInt() },
+            bandsMb = bandsMb,
             eqEnabled = equalizer.isEnabled,
             toneEnabled = equalizer.toneEnabled,
             bassPercent = equalizer.bassBoost,
@@ -890,6 +891,11 @@ private fun EqResponseCurveBar(
     preampDb: Float,
     modifier: Modifier = Modifier,
 ) {
+    val linePath = remember { Path() }
+    val fillPath = remember { Path() }
+    val lineColor = remember(eqEnabled, toneEnabled) {
+        if (eqEnabled || toneEnabled) EqNeonGreen else EqNeonGreen.copy(alpha = 0.4f)
+    }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = EqConsoleWell,
@@ -910,34 +916,32 @@ private fun EqResponseCurveBar(
             )
 
             val n = bandsMb.size.coerceAtLeast(2)
-            val points = List(n) { i ->
+            linePath.reset()
+            var prevX = 0f
+            var prevY = midY
+            for (i in 0 until n) {
                 val x = (i.toFloat() / (n - 1).toFloat()) * w
                 val bandDb = if (eqEnabled) bandsMb[i] / 100f else 0f
                 val bassAdd = if (toneEnabled && i <= 2) (bassPercent / 100f) * 6f * (1f - i / 3f) else 0f
                 val trebleAdd = if (toneEnabled && i >= n - 3) (treblePercent / 100f) * 5.5f * ((i - (n - 3) + 1) / 3f) else 0f
                 val totalDb = (bandDb + bassAdd + trebleAdd + preampDb * 0.35f).coerceIn(-16f, 16f)
                 val y = midY - (totalDb / 16f) * (h * 0.42f)
-                Offset(x, y)
-            }
-
-            val linePath = Path().apply {
-                moveTo(points.first().x, points.first().y)
-                for (i in 0 until points.lastIndex) {
-                    val p0 = points[i]
-                    val p1 = points[i + 1]
-                    val cx = (p0.x + p1.x) * 0.5f
-                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                if (i == 0) {
+                    linePath.moveTo(x, y)
+                } else {
+                    val cx = (prevX + x) * 0.5f
+                    linePath.cubicTo(cx, prevY, cx, y, x, y)
                 }
+                prevX = x
+                prevY = y
             }
 
-            val fillPath = Path().apply {
-                addPath(linePath)
-                lineTo(points.last().x, h)
-                lineTo(points.first().x, h)
-                close()
-            }
+            fillPath.reset()
+            fillPath.addPath(linePath)
+            fillPath.lineTo(prevX, h)
+            fillPath.lineTo(0f, h)
+            fillPath.close()
 
-            val lineColor = if (eqEnabled || toneEnabled) EqNeonGreen else EqNeonGreen.copy(alpha = 0.4f)
             drawPath(
                 path = fillPath,
                 brush = Brush.verticalGradient(

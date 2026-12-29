@@ -46,7 +46,7 @@ data class WaveformResult(
  * for scoped-storage / MIUI URIs, plus a compact ~200-byte binary disk cache.
  */
 object WaveformExtractor {
-    private const val CACHE_VERSION: Byte = 4
+    private const val CACHE_VERSION: Byte = 5
     private const val CACHE_DIR_NAME = "waveforms"
     const val DEFAULT_BUCKETS = 300
     private const val MAX_SEQUENTIAL_DURATION_US = 300_000_000L // Up to 5 min -> fast sequential decode (100% reliable)
@@ -562,8 +562,8 @@ object WaveformExtractor {
             if (bucketCounts[i] > 0L) {
                 val rms = sqrt(bucketSums[i] / bucketCounts[i].toDouble()).toFloat()
                 val pk = bucketPeaks[i]
-                // Blend RMS + Peak so loud bass hits & transients pop distinctly like Poweramp
-                raw[i] = rms * 0.62f + pk * 0.38f
+                // RMS-dominant blend gives genuine loudness contours instead of flat ceiling-clipped walls
+                raw[i] = rms * 0.78f + pk * 0.22f
                 populated[i] = true
                 anyPopulated = true
             }
@@ -608,9 +608,9 @@ object WaveformExtractor {
         }
         populatedVals.sort()
         val p98Index = ceil((populatedVals.size - 1) * 0.98).toInt().coerceIn(0, populatedVals.lastIndex)
-        val p15Index = ((populatedVals.size - 1) * 0.15).toInt().coerceIn(0, populatedVals.lastIndex)
-        val peak = max(populatedVals[p98Index], populatedVals[populatedVals.lastIndex] * 0.78f).coerceAtLeast(0.008f)
-        val floor = min(populatedVals[p15Index] * 0.45f, peak * 0.12f)
+        val p20Index = ((populatedVals.size - 1) * 0.20).toInt().coerceIn(0, populatedVals.lastIndex)
+        val peak = max(populatedVals[p98Index], populatedVals[populatedVals.lastIndex] * 0.85f).coerceAtLeast(0.008f)
+        val floor = min(populatedVals[p20Index] * 0.72f, peak * 0.24f)
         val span = (peak - floor).coerceAtLeast(0.005f)
 
         val normalized = FloatArray(bucketCount)
@@ -620,27 +620,15 @@ object WaveformExtractor {
                 continue
             }
             val rel = ((raw[i] - floor) / span).coerceIn(0f, 1.05f)
-            // Dynamic contrast curve (>1.0) stops heavily mastered songs from flattening into solid blocks
-            val value = if (rel < 0.03f) {
-                0.025f
+            // High contrast curve (1.85) preserves sharp musical dynamics even on compressed tracks
+            val value = if (rel < 0.025f) {
+                0.03f
             } else {
-                rel.coerceIn(0f, 1f).pow(1.38f)
+                rel.coerceIn(0f, 1f).pow(1.85f)
             }
-            normalized[i] = value.coerceIn(0.025f, 1.0f)
+            normalized[i] = value.coerceIn(0.03f, 1.0f)
         }
-
-        val smoothed = FloatArray(bucketCount)
-        for (i in 0 until bucketCount) {
-            if (!populated[i]) {
-                smoothed[i] = 0f
-                continue
-            }
-            val prev = if (i > 0 && populated[i - 1]) normalized[i - 1] else normalized[i]
-            val curr = normalized[i]
-            val next = if (i < bucketCount - 1 && populated[i + 1]) normalized[i + 1] else normalized[i]
-            smoothed[i] = (prev * 0.06f + curr * 0.88f + next * 0.06f).coerceIn(0.025f, 1.0f)
-        }
-        return smoothed
+        return normalized
     }
 
     private fun findAudioTrackIndex(extractor: MediaExtractor): Int {

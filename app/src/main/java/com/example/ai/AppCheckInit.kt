@@ -44,7 +44,7 @@ fun ensureFirebaseInitialized(context: Context): FirebaseInitStatus {
                     Log.d(TAG, "FirebaseApp initialized via explicit resource FirebaseOptions.")
                     FirebaseInitStatus(isReady = true).also { lastFirebaseInitStatus = it }
                 } else {
-                    val msg = "No se encontraron los recursos de configuración de Firebase (google_app_id) en esta compilación."
+                    val msg = "No se encontraron los recursos de configuración de Firebase (google_app_id) en esta compilación. Instala la última versión compilada con google-services.json incluido."
                     Log.e(TAG, msg)
                     FirebaseInitStatus(isReady = false, detail = msg).also { lastFirebaseInitStatus = it }
                 }
@@ -79,15 +79,13 @@ private fun buildOptionsFromResources(context: Context): FirebaseOptions? {
 }
 
 private fun readStringRes(context: Context, name: String): String? {
-    val pkg = context.packageName
-    val resId = context.resources.getIdentifier(name, "string", pkg)
-    if (resId != 0) {
-        return runCatching { context.getString(resId) }.getOrNull()
-    }
-    // Secondary fallback using application namespace package if packageName differs
-    val fallbackId = context.resources.getIdentifier(name, "string", "com.example")
-    if (fallbackId != 0) {
-        return runCatching { context.getString(fallbackId) }.getOrNull()
+    val candidates = listOf(context.packageName, BuildConfig.APPLICATION_ID, "com.example").distinct()
+    for (pkg in candidates) {
+        val resId = context.resources.getIdentifier(name, "string", pkg)
+        if (resId != 0) {
+            val value = runCatching { context.getString(resId) }.getOrNull()
+            if (!value.isNullOrBlank()) return value
+        }
     }
     return null
 }

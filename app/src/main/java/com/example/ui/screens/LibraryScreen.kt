@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -122,6 +123,7 @@ fun LibraryScreen(
     onCreateDemoTracks: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onChangeListLayoutMode: (TrackListLayoutMode) -> Unit = {},
+    isInitialLoading: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -343,13 +345,38 @@ fun LibraryScreen(
             }
 
             if (tracks.isEmpty()) {
-                EmptyLibraryState(
-                    hasPermission = hasPermission,
-                    hasAnyRawTracks = allRawTracks.isNotEmpty(),
-                    onRequestPermission = onRequestPermission,
-                    onOpenFolderPicker = onOpenFolderPicker,
-                    onCreateDemoTracks = onCreateDemoTracks,
-                )
+                if (isInitialLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                color = SonoraMintAccent,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                text = "Cargando tu música…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = SonoraTextSecondary,
+                            )
+                        }
+                    }
+                } else {
+                    EmptyLibraryState(
+                        hasPermission = hasPermission,
+                        hasAnyRawTracks = allRawTracks.isNotEmpty(),
+                        onRequestPermission = onRequestPermission,
+                        onOpenFolderPicker = onOpenFolderPicker,
+                        onCreateDemoTracks = onCreateDemoTracks,
+                    )
+                }
             } else {
                 val activePlId = header.activePlaylistId
                 PinchableTrackList(

@@ -95,6 +95,7 @@ class MainViewModel(
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     val isScanning: StateFlow<Boolean> = repository.isScanning
+    val hasCompletedInitialLoad: StateFlow<Boolean> = repository.hasCompletedInitialLoad
     val hasPermission: StateFlow<Boolean> = repository.hasPermission
 
     val userPreferences: StateFlow<UserPreferences> = preferences.userPreferences.stateIn(
@@ -216,6 +217,8 @@ class MainViewModel(
             repository.refreshPermissionState()
             if (repository.hasPermission.value) {
                 repository.rescanAll()
+            } else {
+                repository.markInitialLoadComplete()
             }
         }
         viewModelScope.launch {
