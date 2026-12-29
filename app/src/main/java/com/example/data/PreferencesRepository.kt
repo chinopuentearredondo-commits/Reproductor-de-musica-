@@ -44,6 +44,8 @@ class PreferencesRepository(private val context: Context) {
         val BUBBLE_USE_PIP_FALLBACK = booleanPreferencesKey("bubble_use_pip_fallback")
         val BUBBLE_RHYTHM_ENABLED = booleanPreferencesKey("bubble_rhythm_enabled")
         val BUBBLE_BASS_SENSITIVITY = floatPreferencesKey("bubble_bass_sensitivity")
+        val BUBBLE_GLOW_ENABLED = booleanPreferencesKey("bubble_glow_enabled")
+        val BUBBLE_GLOW_INTENSITY = floatPreferencesKey("bubble_glow_intensity")
 
         // Theme style
         val APP_THEME_STYLE = stringPreferencesKey("app_theme_style")
@@ -164,6 +166,8 @@ class PreferencesRepository(private val context: Context) {
                 usePipFallback = prefs[Keys.BUBBLE_USE_PIP_FALLBACK] ?: false,
                 rhythmEnabled = prefs[Keys.BUBBLE_RHYTHM_ENABLED] ?: true,
                 bassSensitivity = (prefs[Keys.BUBBLE_BASS_SENSITIVITY] ?: 1.45f).coerceIn(0.5f, 2.5f),
+                glowEnabled = prefs[Keys.BUBBLE_GLOW_ENABLED] ?: true,
+                glowIntensity = (prefs[Keys.BUBBLE_GLOW_INTENSITY] ?: 1.0f).coerceIn(0.2f, 2.0f),
             ),
             appThemeStyle = themeStyle,
             animatedThemeStyle = animatedTheme,
@@ -267,6 +271,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BUBBLE_USE_PIP_FALLBACK] = config.usePipFallback
             prefs[Keys.BUBBLE_RHYTHM_ENABLED] = config.rhythmEnabled
             prefs[Keys.BUBBLE_BASS_SENSITIVITY] = config.bassSensitivity.coerceIn(0.5f, 2.5f)
+            prefs[Keys.BUBBLE_GLOW_ENABLED] = config.glowEnabled
+            prefs[Keys.BUBBLE_GLOW_INTENSITY] = config.glowIntensity.coerceIn(0.2f, 2.0f)
         }
     }
 

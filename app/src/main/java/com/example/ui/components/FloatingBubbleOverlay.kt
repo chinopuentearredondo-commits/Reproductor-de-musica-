@@ -46,11 +46,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -115,6 +119,9 @@ fun CircularSpinningBubble(
     val outerSize = config.sizeDp.dp
     val borderW = config.borderWidthDp.dp
     val innerArtSize = (config.sizeDp - (config.borderWidthDp * 2f) - 4f).coerceAtLeast(32f).dp
+    val glowColor = if (config.ringColor != BubbleRingColor.NONE) ringColor else SonoraMintAccent
+    val showGlow = config.glowEnabled && !disableShadows
+    val glowIntensity = config.glowIntensity.coerceIn(0.2f, 2.0f)
 
     Box(
         modifier = modifier
@@ -131,9 +138,48 @@ fun CircularSpinningBubble(
                 }
             }
             .alpha(config.opacity.coerceIn(0.2f, 1.0f))
+            .drawWithCache {
+                val maxGlowRadius = size.minDimension * 0.98f
+                val centerOffset = Offset(size.width / 2f, size.height / 2f)
+                val radialBrush = Brush.radialGradient(
+                    0.0f to glowColor.copy(alpha = 0.72f),
+                    0.46f to glowColor.copy(alpha = 0.42f),
+                    0.76f to glowColor.copy(alpha = 0.14f),
+                    1.0f to Color.Transparent,
+                    center = centerOffset,
+                    radius = maxGlowRadius,
+                )
+                onDrawBehind {
+                    if (showGlow) {
+                        val sens = config.bassSensitivity.coerceIn(0.5f, 2.5f)
+                        val snap = if (activeRhythm) reactiveState.value else null
+                        val silent = snap == null || snap.isSilent
+                        val lowEnergy = if (!silent) {
+                            ((snap.subBass * 0.65f + snap.bass * 0.35f) * sens).coerceIn(0f, 1f)
+                        } else 0f
+                        val beatScaled = if (!silent) {
+                            (snap.beat * sens).coerceIn(0f, 1f)
+                        } else 0f
+                        val baseAlpha = (0.34f * glowIntensity).coerceIn(0.08f, 0.78f)
+                        val reactiveAlpha = ((lowEnergy * 0.40f + beatScaled * 0.52f) * glowIntensity)
+                        val finalAlpha = (baseAlpha + reactiveAlpha).coerceIn(0.10f, 0.98f)
+                        val spreadScale = (0.76f + glowIntensity * 0.12f + lowEnergy * 0.18f + beatScaled * 0.24f)
+                            .coerceIn(0.68f, 1.48f)
+
+                        scale(scaleX = spreadScale, scaleY = spreadScale, pivot = centerOffset) {
+                            drawCircle(
+                                brush = radialBrush,
+                                radius = maxGlowRadius,
+                                center = centerOffset,
+                                alpha = finalAlpha,
+                            )
+                        }
+                    }
+                }
+            }
             .then(
-                if (!disableShadows) {
-                    Modifier.shadow(12.dp, CircleShape, ambientColor = ringColor, spotColor = ringColor)
+                if (!disableShadows && !showGlow) {
+                    Modifier.shadow(10.dp, CircleShape, ambientColor = glowColor, spotColor = glowColor)
                 } else {
                     Modifier
                 },
@@ -193,15 +239,25 @@ fun CircularSpinningBubble(
                     style = Stroke(width = borderW.toPx()),
                 )
             }
-            if (activeRhythm) {
+            if (showGlow) {
+                val sens = config.bassSensitivity.coerceIn(0.5f, 2.5f)
+                val snap = if (activeRhythm) reactiveState.value else null
+                val silent = snap == null || snap.isSilent
+                val lowEnergy = if (!silent) ((snap.subBass * 0.65f + snap.bass * 0.35f) * sens).coerceIn(0f, 1f) else 0f
+                val beatScaled = if (!silent) (snap.beat * sens).coerceIn(0f, 1f) else 0f
+                val ringAlpha = ((0.20f + lowEnergy * 0.38f + beatScaled * 0.42f) * glowIntensity).coerceIn(0.08f, 0.92f)
+                drawCircle(
+                    color = glowColor.copy(alpha = ringAlpha),
+                    style = Stroke(width = (borderW + (1.2f + beatScaled * 3.0f + lowEnergy * 1.4f).dp).toPx()),
+                )
+            } else if (activeRhythm) {
                 val snap = reactiveState.value
                 val sens = config.bassSensitivity.coerceIn(0.5f, 2.5f)
                 val lowEnergy = ((snap.subBass * 0.65f + snap.bass * 0.35f) * sens).coerceIn(0f, 1f)
                 val beatScaled = (snap.beat * sens).coerceIn(0f, 1f)
                 if (!snap.isSilent && (beatScaled > 0.03f || lowEnergy > 0.06f)) {
-                    val glowCol = if (config.ringColor != BubbleRingColor.NONE) ringColor else SonoraMintAccent
                     drawCircle(
-                        color = glowCol.copy(alpha = (beatScaled * 0.58f + lowEnergy * 0.42f).coerceIn(0f, 0.9f)),
+                        color = glowColor.copy(alpha = (beatScaled * 0.58f + lowEnergy * 0.42f).coerceIn(0f, 0.9f)),
                         style = Stroke(width = (borderW + (1.5f + beatScaled * 3.4f + lowEnergy * 1.4f).dp).toPx()),
                     )
                 }

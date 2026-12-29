@@ -141,18 +141,11 @@ fun formatClockHms(ms: Long): String {
     return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
-private val CategoryBadgeBrush = Brush.linearGradient(
-    listOf(Color(0xFF8392EE), SonoraIndigoBadge, Color(0xFF5D6EC8)),
-)
 private val ThumbPillShape = RoundedCornerShape(16.dp)
 private val ThumbSquareShape = RoundedCornerShape(10.dp)
 private val RowCurrentShape = RoundedCornerShape(20.dp)
 private val RowNormalShape = RoundedCornerShape(14.dp)
 private val PlayCountBadgeShape = RoundedCornerShape(8.dp)
-private val RowCurrentBorder = BorderStroke(1.dp, SonoraSurfacePillBorder)
-private val RowSelectedBorder = BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.5f))
-private val RowCurrentContainer = SonoraSurfaceCardActive.copy(alpha = 0.92f)
-private val RowSelectedContainer = SonoraIndigoBadge.copy(alpha = 0.16f)
 
 @Composable
 fun SonoraCategoryBadge(
@@ -160,11 +153,17 @@ fun SonoraCategoryBadge(
     size: Dp = 44.dp,
     icon: ImageVector = Icons.Rounded.MusicNote,
 ) {
+    val badgeColor = SonoraIndigoBadge
+    val badgeBrush = remember(badgeColor) {
+        Brush.linearGradient(
+            listOf(badgeColor.copy(alpha = 0.85f), badgeColor, badgeColor.copy(alpha = 0.72f)),
+        )
+    }
     Box(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(CategoryBadgeBrush),
+            .background(badgeBrush),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -343,15 +342,22 @@ fun SongListRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = when {
-        isCurrent -> RowCurrentContainer
-        isSelected -> RowSelectedContainer
-        else -> Color.Transparent
+    val currentBgColor = SonoraSurfaceCardActive
+    val currentBorderColor = SonoraSurfacePillBorder
+    val selectedAccent = SonoraIndigoBadge
+    val containerColor = remember(isCurrent, isSelected, currentBgColor, selectedAccent) {
+        when {
+            isCurrent -> currentBgColor.copy(alpha = if (currentBgColor == Color.Black) 1f else 0.92f)
+            isSelected -> selectedAccent.copy(alpha = 0.16f)
+            else -> Color.Transparent
+        }
     }
-    val border = when {
-        isCurrent -> RowCurrentBorder
-        isSelected -> RowSelectedBorder
-        else -> null
+    val border = remember(isCurrent, isSelected, currentBorderColor, selectedAccent) {
+        when {
+            isCurrent -> BorderStroke(1.dp, currentBorderColor)
+            isSelected -> BorderStroke(1.dp, selectedAccent.copy(alpha = 0.5f))
+            else -> null
+        }
     }
     val rowShape = if (isCurrent) RowCurrentShape else RowNormalShape
 

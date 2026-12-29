@@ -264,6 +264,9 @@ fun NowPlayingWaveLayout(
             isWaveformRealFile = true
             waveformFailed = false
         } else {
+            if (result.amplitudes.any { it > 0.02f }) {
+                waveformAmplitudes = result.amplitudes
+            }
             waveformFailed = true
         }
     }

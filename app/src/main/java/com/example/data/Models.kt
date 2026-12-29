@@ -163,6 +163,8 @@ data class FloatingBubbleConfig(
     val usePipFallback: Boolean = false,
     val rhythmEnabled: Boolean = true,
     val bassSensitivity: Float = 1.45f,
+    val glowEnabled: Boolean = true,
+    val glowIntensity: Float = 1.0f,
 )
 
 enum class ReverbPreset(

@@ -156,6 +156,7 @@ fun SettingsScreen(
     onToggleAutoUpdateCheck: (Boolean) -> Unit = {},
     onOpenUpdateRelease: (String) -> Unit = {},
     onCheckUpdatesIfDue: () -> Unit = {},
+    onRefreshUpdateHistory: () -> Unit = {},
     onOpenFolders: () -> Unit,
     onRescanLibrary: () -> Unit,
     onOpenLyrics: () -> Unit,
@@ -321,6 +322,7 @@ fun SettingsScreen(
                 onCheckNow = onCheckForUpdates,
                 onToggleAutoCheck = onToggleAutoUpdateCheck,
                 onOpenRelease = onOpenUpdateRelease,
+                onRefreshHistory = onRefreshUpdateHistory,
             )
         }
 

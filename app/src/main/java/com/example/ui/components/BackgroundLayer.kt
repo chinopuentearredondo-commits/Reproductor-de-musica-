@@ -261,13 +261,16 @@ fun SonoraBackgroundLayer(
         }
     }
 
-    val baseBrush = remember {
+    val topColor = SonoraBgForestTop
+    val midColor = SonoraBgForestMid
+    val obsidianColor = SonoraBgObsidian
+    val baseBrush = remember(topColor, midColor, obsidianColor) {
         Brush.verticalGradient(
             colorStops = arrayOf(
-                0.0f to SonoraBgForestTop,
-                0.32f to SonoraBgForestMid,
-                0.72f to SonoraBgObsidian,
-                1.0f to SonoraBgObsidian,
+                0.0f to topColor,
+                0.32f to midColor,
+                0.72f to obsidianColor,
+                1.0f to obsidianColor,
             ),
         )
     }
@@ -364,12 +367,12 @@ fun SonoraBackgroundLayer(
 
         if (hasImage) {
             val dim = config.dimOverlay.coerceIn(0.08f, 0.92f)
-            val dimBrush = remember(dim) {
+            val dimBrush = remember(dim, obsidianColor) {
                 Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to SonoraBgObsidian.copy(alpha = (dim * 0.85f).coerceIn(0.06f, 0.95f)),
+                        0.0f to obsidianColor.copy(alpha = (dim * 0.85f).coerceIn(0.06f, 0.95f)),
                         0.55f to Color.Black.copy(alpha = (dim * 0.78f).coerceIn(0.06f, 0.92f)),
-                        1.0f to SonoraBgObsidian.copy(alpha = (dim * 1.08f).coerceIn(0.12f, 0.96f)),
+                        1.0f to obsidianColor.copy(alpha = (dim * 1.08f).coerceIn(0.12f, 0.96f)),
                     ),
                 )
             }

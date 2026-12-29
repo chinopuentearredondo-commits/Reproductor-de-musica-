@@ -46,17 +46,18 @@ data class WaveformResult(
  * for scoped-storage / MIUI URIs, plus a compact ~200-byte binary disk cache.
  */
 object WaveformExtractor {
-    private const val CACHE_VERSION: Byte = 5
+    private const val CACHE_VERSION: Byte = 6
     private const val CACHE_DIR_NAME = "waveforms"
     const val DEFAULT_BUCKETS = 300
-    private const val MAX_SEQUENTIAL_DURATION_US = 25_000_000L // Only very short clips decode fully sequentially
-    private const val SEEK_BUDGET_MS = 2_400L
-    private const val SEQUENTIAL_BUDGET_MS = 5_500L
-    private const val FAST_SEEK_POINTS = 100
+    private const val MAX_SEQUENTIAL_DURATION_US = 30_000_000L // Very short clips always decode sequentially
+    private const val SEEK_BUDGET_MS = 12_000L
+    private const val SEQUENTIAL_BUDGET_MS = 45_000L
+    private const val FAST_SEEK_POINTS = 120
     private const val BUFFERS_PER_SAMPLED_BUCKET = 2
-    private const val MAX_DECODE_INPUT_ITERATIONS = 32_000
-    private const val MIN_POPULATED_BUCKETS_FOR_SEEK = 18
-    private const val MAX_GAP_INTERPOLATE = 10
+    private const val MAX_DECODE_INPUT_ITERATIONS = 180_000
+    private const val MIN_POPULATED_BUCKETS_FOR_SEEK = 32
+    private const val MAX_GAP_INTERPOLATE = 16
+    private const val MIN_COMPLETE_COVERAGE = 0.78f
 
     @Volatile
     private var memoryCache = LruCache<String, FloatArray>(96)
@@ -75,6 +76,31 @@ object WaveformExtractor {
         }
     }
 
+    /**
+     * Checks whether a waveform covers the whole track (not truncated to the first few seconds).
+     */
+    fun isWaveformComplete(amplitudes: FloatArray, minCoverage: Float = MIN_COMPLETE_COVERAGE): Boolean {
+        if (amplitudes.size < 32) return false
+        var populated = 0
+        var firstIdx = -1
+        var lastIdx = -1
+        var tailPopulated = 0
+        val tailStart = (amplitudes.size - max(12, amplitudes.size / 15)).coerceAtLeast(0)
+        for (i in amplitudes.indices) {
+            if (amplitudes[i] > 0.005f) {
+                populated++
+                if (firstIdx < 0) firstIdx = i
+                lastIdx = i
+                if (i >= tailStart) tailPopulated++
+            }
+        }
+        if (firstIdx < 0 || lastIdx < 0) return false
+        val coverage = populated.toFloat() / amplitudes.size.toFloat()
+        val reachesStart = firstIdx <= (amplitudes.size * 0.12f).toInt()
+        val reachesEnd = lastIdx >= (amplitudes.size * 0.88f).toInt() && tailPopulated >= 2
+        return coverage >= minCoverage && reachesStart && reachesEnd
+    }
+
     fun peekMemoryCache(
         trackId: String,
         contentUri: String,
@@ -84,7 +110,9 @@ object WaveformExtractor {
     ): FloatArray? {
         val safeBuckets = bucketCount.coerceIn(64, 400)
         val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, safeBuckets)
-        return synchronized(memoryCache) { memoryCache.get(cacheKey) }
+        return synchronized(memoryCache) {
+            memoryCache.get(cacheKey)?.takeIf { isWaveformComplete(it) }
+        }
     }
 
     fun saveLiveWaveformToCache(
@@ -96,8 +124,9 @@ object WaveformExtractor {
         amplitudes: FloatArray,
     ) {
         if (amplitudes.size < 64) return
-        val populated = amplitudes.count { it > 0.03f }
-        if (populated < amplitudes.size / 4) return
+        // Only persist live-captured fallback waveforms once they cover the whole song
+        // so partial playback never overwrites or poisons a track's disk cache.
+        if (!isWaveformComplete(amplitudes, minCoverage = 0.82f)) return
         val copy = amplitudes.copyOf()
         val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, copy.size)
         synchronized(memoryCache) {
@@ -122,7 +151,7 @@ object WaveformExtractor {
         val cacheKey = buildCacheKey(trackId, contentUri, durationMs, fileSizeBytes, safeBuckets)
 
         synchronized(memoryCache) {
-            memoryCache.get(cacheKey)?.let { cached ->
+            memoryCache.get(cacheKey)?.takeIf { isWaveformComplete(it) }?.let { cached ->
                 return@withContext WaveformResult(cached, isReal = true)
             }
         }
@@ -130,23 +159,31 @@ object WaveformExtractor {
         val appContext = context.applicationContext
         val cacheFile = File(File(appContext.cacheDir, CACHE_DIR_NAME), "$cacheKey.wf")
         readDiskCache(cacheFile, safeBuckets)?.let { diskCached ->
-            synchronized(memoryCache) {
-                memoryCache.put(cacheKey, diskCached)
+            if (isWaveformComplete(diskCached)) {
+                synchronized(memoryCache) {
+                    memoryCache.put(cacheKey, diskCached)
+                }
+                return@withContext WaveformResult(diskCached, isReal = true)
+            } else {
+                runCatching { cacheFile.delete() }
             }
-            return@withContext WaveformResult(diskCached, isReal = true)
         }
 
         extractSemaphore.withPermit {
             synchronized(memoryCache) {
-                memoryCache.get(cacheKey)?.let { cached ->
+                memoryCache.get(cacheKey)?.takeIf { isWaveformComplete(it) }?.let { cached ->
                     return@withPermit WaveformResult(cached, isReal = true)
                 }
             }
             readDiskCache(cacheFile, safeBuckets)?.let { diskCached ->
-                synchronized(memoryCache) {
-                    memoryCache.put(cacheKey, diskCached)
+                if (isWaveformComplete(diskCached)) {
+                    synchronized(memoryCache) {
+                        memoryCache.put(cacheKey, diskCached)
+                    }
+                    return@withPermit WaveformResult(diskCached, isReal = true)
+                } else {
+                    runCatching { cacheFile.delete() }
                 }
-                return@withPermit WaveformResult(diskCached, isReal = true)
             }
 
             currentCoroutineContext().ensureActive()
@@ -162,12 +199,15 @@ object WaveformExtractor {
                 )
             }.getOrNull()
 
-            if (extracted != null) {
+            if (extracted != null && isWaveformComplete(extracted)) {
                 synchronized(memoryCache) {
                     memoryCache.put(cacheKey, extracted)
                 }
                 writeDiskCache(cacheFile, extracted)
                 WaveformResult(extracted, isReal = true)
+            } else if (extracted != null && extracted.any { it > 0.02f }) {
+                // Return decoded data for immediate display, but DO NOT cache as final/complete
+                WaveformResult(extracted, isReal = false)
             } else {
                 // Signal failure cleanly so UI can switch to real-time live PCM recording
                 WaveformResult(FloatArray(safeBuckets) { 0f }, isReal = false)
@@ -341,10 +381,10 @@ object WaveformExtractor {
             var localPeak = 0f
             var localCount = 0L
 
-            while (!outputDone && decodedFrames < BUFFERS_PER_SAMPLED_BUCKET && attempts < 8) {
+            while (!outputDone && decodedFrames < BUFFERS_PER_SAMPLED_BUCKET && attempts < 24) {
                 attempts++
                 if (!inputDone) {
-                    val inIdx = codec.dequeueInputBuffer(800L)
+                    val inIdx = codec.dequeueInputBuffer(4_000L)
                     if (inIdx >= 0) {
                         val inBuf = codec.getInputBuffer(inIdx)
                         if (inBuf != null) {
@@ -369,7 +409,7 @@ object WaveformExtractor {
                     }
                 }
 
-                val outIdx = codec.dequeueOutputBuffer(info, 800L)
+                val outIdx = codec.dequeueOutputBuffer(info, 4_000L)
                 when {
                     outIdx >= 0 -> {
                         val outBuf = codec.getOutputBuffer(outIdx)
@@ -413,7 +453,12 @@ object WaveformExtractor {
             }
         }
 
-        return populatedBuckets >= min(MIN_POPULATED_BUCKETS_FOR_SEEK, samplePoints / 3)
+        val tailStart = (bucketCount - max(12, bucketCount / 12)).coerceAtLeast(0)
+        var tailPopulated = 0
+        for (i in tailStart until bucketCount) {
+            if (bucketCounts[i] > 0L) tailPopulated++
+        }
+        return populatedBuckets >= min(MIN_POPULATED_BUCKETS_FOR_SEEK, samplePoints / 2) && tailPopulated >= 2
     }
 
     private suspend fun decodeSequential(
@@ -437,23 +482,30 @@ object WaveformExtractor {
         var emittedFirstPartial = false
         var lastPartialEmitMs = SystemClock.elapsedRealtime()
         val startMs = lastPartialEmitMs
+        val durationSec = durationUs / 1_000_000L
+        val frameStride = when {
+            durationSec > 480L -> 6
+            durationSec > 240L -> 4
+            durationSec > 90L -> 3
+            else -> 2
+        }
 
         while (!outputDone && iterations < MAX_DECODE_INPUT_ITERATIONS) {
-            if (iterations % 36 == 0) {
+            if (iterations % 48 == 0) {
                 currentCoroutineContext().ensureActive()
                 val nowMs = SystemClock.elapsedRealtime()
                 if (nowMs - startMs > SEQUENTIAL_BUDGET_MS) break
-                val minIntervalMs = if (emittedFirstPartial) 200L else 60L
+                val minIntervalMs = if (emittedFirstPartial) 220L else 75L
                 if (onPartialResult != null && totalSamples > 0L && nowMs - lastPartialEmitMs >= minIntervalMs) {
                     emittedFirstPartial = true
                     lastPartialEmitMs = nowMs
-                    onPartialResult(buildNormalizedEnvelope(bucketSums, bucketPeaks, bucketCounts, bucketCount, fillMissing = false))
+                    onPartialResult(buildNormalizedEnvelope(bucketSums, bucketPeaks, bucketCounts, bucketCount, fillMissing = true))
                 }
             }
             iterations++
 
             if (!inputDone) {
-                val inIdx = codec.dequeueInputBuffer(800L)
+                val inIdx = codec.dequeueInputBuffer(2_000L)
                 if (inIdx >= 0) {
                     val inBuf = codec.getInputBuffer(inIdx)
                     if (inBuf != null) {
@@ -478,11 +530,11 @@ object WaveformExtractor {
                 }
             }
 
-            val outIdx = codec.dequeueOutputBuffer(info, 800L)
+            val outIdx = codec.dequeueOutputBuffer(info, 2_000L)
             when {
                 outIdx >= 0 -> {
                     val outBuf = codec.getOutputBuffer(outIdx)
-                    if (outBuf != null && info.size > 0 && (outputFrames++ % 4 == 0)) {
+                    if (outBuf != null && info.size > 0 && (outputFrames++ % frameStride == 0)) {
                         val pts = info.presentationTimeUs.coerceIn(0L, durationUs)
                         val bucketIdx = ((pts.toDouble() / durationUs.toDouble()) * bucketCount)
                             .toInt()
@@ -701,7 +753,7 @@ object WaveformExtractor {
             if (bytes.size != expectedBuckets + 1 || bytes[0] != CACHE_VERSION) return null
             FloatArray(expectedBuckets) { idx ->
                 val unsigned = bytes[idx + 1].toInt() and 0xFF
-                (unsigned / 255f).coerceIn(0.02f, 1.0f)
+                if (unsigned == 0) 0f else (unsigned / 255f).coerceIn(0.02f, 1.0f)
             }
         }.getOrNull()
     }

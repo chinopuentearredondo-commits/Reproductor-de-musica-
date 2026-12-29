@@ -431,9 +431,6 @@ private val GridCompactCardShape = RoundedCornerShape(14.dp)
 private val GridNormalCardShape = RoundedCornerShape(18.dp)
 private val GridCompactTopClip = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
 private val GridNormalTopClip = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
-private val GridDefaultBorder = BorderStroke(0.6.dp, SonoraSurfacePillBorder.copy(alpha = 0.25f))
-private val GridCurrentBorder = BorderStroke(1.2.dp, SonoraMintAccent.copy(alpha = 0.7f))
-private val GridSelectedBorder = BorderStroke(1.5.dp, SonoraMintAccent)
 
 @Composable
 private fun TrackGridCard(
@@ -449,18 +446,29 @@ private fun TrackGridCard(
 ) {
     val cardShape = if (compact) GridCompactCardShape else GridNormalCardShape
     val topClip = if (compact) GridCompactTopClip else GridNormalTopClip
+    val borderColor = SonoraSurfacePillBorder
+    val accentColor = SonoraMintAccent
+    val cardBg = SonoraSurfaceCard
+    val isPureBlackOled = cardBg == Color.Black
+    val cardBorder = remember(isSelected, isCurrent, borderColor, accentColor, isPureBlackOled) {
+        when {
+            isSelected -> BorderStroke(1.5.dp, accentColor)
+            isCurrent -> BorderStroke(1.2.dp, accentColor.copy(alpha = 0.7f))
+            else -> BorderStroke(
+                if (isPureBlackOled) 0.9.dp else 0.6.dp,
+                borderColor.copy(alpha = if (isPureBlackOled) 0.55f else 0.25f),
+            )
+        }
+    }
     Surface(
         shape = cardShape,
         color = when {
-            isSelected -> SonoraMintAccent.copy(alpha = 0.16f)
+            isSelected -> accentColor.copy(alpha = 0.16f)
             isCurrent -> SonoraSurfaceCardActive
-            else -> SonoraSurfaceCard.copy(alpha = 0.65f)
+            isPureBlackOled -> Color.Black
+            else -> cardBg.copy(alpha = 0.65f)
         },
-        border = when {
-            isSelected -> GridSelectedBorder
-            isCurrent -> GridCurrentBorder
-            else -> GridDefaultBorder
-        },
+        border = cardBorder,
         modifier = modifier
             .clip(cardShape)
             .clickable(onClick = onClick)

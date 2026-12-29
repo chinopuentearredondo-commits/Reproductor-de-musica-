@@ -15,6 +15,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.GradientDrawable
@@ -158,7 +159,8 @@ class FloatingBubbleService : Service() {
 
         serviceScope.launch {
             app.preferences.userPreferences.collectLatest { prefs ->
-                isGameMode = prefs.performanceConfig.gameModeEnabled
+                isGameMode = prefs.performanceConfig.gameModeEnabled || prefs.performanceConfig.performanceModeEnabled
+                bubbleView?.setGameMode(isGameMode)
                 applyBubbleConfig(prefs.bubbleConfig)
             }
         }
@@ -181,6 +183,12 @@ class FloatingBubbleService : Service() {
         value,
         resources.displayMetrics,
     ).toInt()
+
+    private fun glowPadPxFor(config: FloatingBubbleConfig): Int =
+        if (config.glowEnabled && !isGameMode) dp(GLOW_PADDING_DP) else 0
+
+    private fun totalBubbleViewSizePx(config: FloatingBubbleConfig): Int =
+        dp(config.sizeDp.toFloat()) + glowPadPxFor(config) * 2
 
     private data class SafeBounds(
         val minX: Int,
@@ -239,7 +247,7 @@ class FloatingBubbleService : Service() {
         val container = rootContainer ?: return
         val bubble = bubbleView ?: return
         val pill = controlsPill ?: return
-        val sizePx = dp(currentConfig.sizeDp.toFloat())
+        val sizePx = totalBubbleViewSizePx(currentConfig)
         val safe = computeSafeBounds(sizePx)
 
         // Close expanded pill on rotation so it doesn't clip off-edge in the new aspect ratio
@@ -275,7 +283,7 @@ class FloatingBubbleService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val initialSize = dp(currentConfig.sizeDp.toFloat())
+        val initialSize = totalBubbleViewSizePx(currentConfig)
         val safe = computeSafeBounds(initialSize)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -294,10 +302,13 @@ class FloatingBubbleService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             alpha = currentConfig.opacity
+            clipChildren = false
+            clipToPadding = false
         }
 
         val bubble = CircularBubbleView(this).apply {
             layoutParams = LinearLayout.LayoutParams(initialSize, initialSize)
+            setGlowPadPx(glowPadPxFor(currentConfig))
             contentDescription = "Burbuja flotante de Music 3000"
         }
 
@@ -405,7 +416,7 @@ class FloatingBubbleService : Service() {
                         val dy = (event.rawY - touchY).toInt()
                         if (abs(dx) > 8 || abs(dy) > 8) dragged = true
                         if (dragged) {
-                            val sizePx = dp(currentConfig.sizeDp.toFloat())
+                            val sizePx = totalBubbleViewSizePx(currentConfig)
                             val safe = computeSafeBounds(sizePx)
                             lp.x = (initialX + dx).coerceIn(safe.minX, safe.maxX)
                             lp.y = (initialY + dy).coerceIn(safe.minY, safe.maxY)
@@ -431,7 +442,7 @@ class FloatingBubbleService : Service() {
     private fun snapBubbleToNearestEdge() {
         val lp = layoutParams ?: return
         val container = rootContainer ?: return
-        val sizePx = dp(currentConfig.sizeDp.toFloat())
+        val sizePx = totalBubbleViewSizePx(currentConfig)
         val safe = computeSafeBounds(sizePx)
         val midX = lp.x + sizePx / 2
         val targetX = if (midX < safe.usableWidth / 2) safe.minX else safe.maxX
@@ -454,7 +465,7 @@ class FloatingBubbleService : Service() {
         val bubble = bubbleView ?: return
         val pill = controlsPill ?: return
         val lp = layoutParams ?: return
-        val sizePx = dp(currentConfig.sizeDp.toFloat())
+        val sizePx = totalBubbleViewSizePx(currentConfig)
         val safe = computeSafeBounds(sizePx)
 
         isExpanded = !isExpanded
@@ -499,7 +510,9 @@ class FloatingBubbleService : Service() {
         val lp = layoutParams ?: return
 
         container.alpha = config.opacity.coerceIn(0.2f, 1.0f)
-        val sizePx = dp(config.sizeDp.toFloat())
+        val padPx = glowPadPxFor(config)
+        val sizePx = totalBubbleViewSizePx(config)
+        bubble.setGlowPadPx(padPx)
         if (bubble.layoutParams.width != sizePx || bubble.layoutParams.height != sizePx) {
             bubble.layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
             repositionForCurrentBounds()
@@ -606,6 +619,7 @@ class FloatingBubbleService : Service() {
 
     companion object {
         private const val EXTRA_FORCE_SHOW = "extra_force_show"
+        private const val GLOW_PADDING_DP = 16f
 
         @Volatile
         var appInForeground: Boolean = false
@@ -669,9 +683,18 @@ private class CircularBubbleView(context: Context) : View(context) {
     private var progress = 0f
     private var bassEnergy = 0f
     private var beatEnergy = 0f
+    private var glowPadPx = 0
+    private var gameMode = false
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
+    private val radialGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private var cachedGlowColor: Int = 0
+    private var cachedGlowRadius: Float = -1f
+    private var cachedGlowShader: RadialGradient? = null
+    private val glowMatrix = Matrix()
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
@@ -743,6 +766,48 @@ private class CircularBubbleView(context: Context) : View(context) {
         }
     }
 
+    fun setGlowPadPx(padPx: Int) {
+        if (glowPadPx != padPx) {
+            glowPadPx = padPx.coerceAtLeast(0)
+            cachedGlowRadius = -1f
+            invalidate()
+        }
+    }
+
+    fun setGameMode(enabled: Boolean) {
+        if (gameMode != enabled) {
+            gameMode = enabled
+            invalidate()
+        }
+    }
+
+    private fun ensureGlowShader(baseColorInt: Int, radius: Float): RadialGradient {
+        val existing = cachedGlowShader
+        if (existing != null && cachedGlowColor == baseColorInt && abs(cachedGlowRadius - radius) < 1f) {
+            return existing
+        }
+        val r = Color.red(baseColorInt)
+        val g = Color.green(baseColorInt)
+        val b = Color.blue(baseColorInt)
+        val shader = RadialGradient(
+            0f,
+            0f,
+            radius.coerceAtLeast(1f),
+            intArrayOf(
+                Color.argb(190, r, g, b),
+                Color.argb(110, r, g, b),
+                Color.argb(36, r, g, b),
+                Color.argb(0, r, g, b),
+            ),
+            floatArrayOf(0f, 0.48f, 0.78f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        cachedGlowShader = shader
+        cachedGlowColor = baseColorInt
+        cachedGlowRadius = radius
+        return shader
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width / 2f
@@ -750,10 +815,37 @@ private class CircularBubbleView(context: Context) : View(context) {
         val borderPx = dpF(config.borderWidthDp)
         val progressPx = if (config.showProgressRing) dpF(2.5f) else 0f
         val outerInset = (borderPx.coerceAtLeast(progressPx) / 2f) + dpF(3f)
-        val outerRadius = (min(width, height) / 2f) - outerInset
+        val outerRadius = ((min(width, height) / 2f) - glowPadPx - outerInset).coerceAtLeast(4f)
         if (outerRadius <= 0f) return
 
+        val ringHex = config.ringColor.hex
+        val ringColorInt = if (config.ringColor == BubbleRingColor.NONE) Color.TRANSPARENT
+        else Color.parseColor(ringHex)
+        val baseGlowColor = if (config.ringColor != BubbleRingColor.NONE) ringColorInt else Color.parseColor("#6FE3A8")
+        val showGlow = config.glowEnabled && !gameMode
+        val intensity = config.glowIntensity.coerceIn(0.2f, 2.0f)
+
         val pulseScale = 1f + beatEnergy * 0.055f + bassEnergy * 0.025f
+
+        // Layered unclipped radial glow behind the bubble (zero per-frame allocations)
+        if (showGlow && glowPadPx > 0) {
+            val baseGlowRadius = outerRadius + glowPadPx * 0.92f
+            val shader = ensureGlowShader(baseGlowColor, baseGlowRadius)
+            val spreadScale = (0.86f + intensity * 0.08f + bassEnergy * 0.14f + beatEnergy * 0.18f)
+                .coerceIn(0.75f, 1.32f)
+            val maxAllowedScale = (min(width, height) / 2f) / baseGlowRadius.coerceAtLeast(1f)
+            val clampedScale = spreadScale.coerceAtMost(maxAllowedScale.coerceAtLeast(0.9f))
+            glowMatrix.reset()
+            glowMatrix.setScale(clampedScale, clampedScale)
+            glowMatrix.postTranslate(cx, cy)
+            shader.setLocalMatrix(glowMatrix)
+            radialGlowPaint.shader = shader
+            val baseAlpha = 0.34f * intensity
+            val reactiveAlpha = (bassEnergy * 0.38f + beatEnergy * 0.48f) * intensity
+            radialGlowPaint.alpha = ((baseAlpha + reactiveAlpha).coerceIn(0.10f, 0.98f) * 255f).toInt()
+            canvas.drawCircle(cx, cy, baseGlowRadius * clampedScale, radialGlowPaint)
+        }
+
         canvas.save()
         canvas.scale(pulseScale, pulseScale, cx, cy)
 
@@ -782,10 +874,6 @@ private class CircularBubbleView(context: Context) : View(context) {
             canvas.drawCircle(cx, cy, holeR * 0.28f, bgPaint)
         }
 
-        val ringHex = config.ringColor.hex
-        val ringColorInt = if (config.ringColor == BubbleRingColor.NONE) Color.TRANSPARENT
-        else Color.parseColor(ringHex)
-
         // Border ring
         if (config.borderWidthDp > 0f && config.ringColor != BubbleRingColor.NONE && !config.showProgressRing) {
             borderPaint.color = ringColorInt
@@ -807,18 +895,21 @@ private class CircularBubbleView(context: Context) : View(context) {
             }
         }
 
-        // Music-reactive outer rhythm halo (only drawn when beat/bass > 0, i.e., NOT in Game Mode)
-        if (beatEnergy > 0.04f || bassEnergy > 0.08f) {
-            val haloAlpha = ((bassEnergy * 0.40f + beatEnergy * 0.50f) * 255f).toInt().coerceIn(0, 210)
-            val baseHaloColor = if (config.ringColor != BubbleRingColor.NONE) ringColorInt else Color.parseColor("#6FE3A8")
-            glowPaint.color = Color.argb(
-                haloAlpha,
-                Color.red(baseHaloColor),
-                Color.green(baseHaloColor),
-                Color.blue(baseHaloColor),
-            )
-            glowPaint.strokeWidth = dpF(2f + beatEnergy * 3.5f)
-            canvas.drawCircle(cx, cy, outerRadius + dpF(1.2f), glowPaint)
+        // Outer ring halo (always soft when glow is enabled, surges on bass/beat)
+        if (showGlow || beatEnergy > 0.04f || bassEnergy > 0.08f) {
+            val baseIdle = if (showGlow) 0.22f * intensity else 0f
+            val reactive = (bassEnergy * 0.40f + beatEnergy * 0.50f) * (if (showGlow) intensity else 1f)
+            val haloAlpha = ((baseIdle + reactive).coerceIn(0f, 0.92f) * 255f).toInt()
+            if (haloAlpha > 4) {
+                glowPaint.color = Color.argb(
+                    haloAlpha,
+                    Color.red(baseGlowColor),
+                    Color.green(baseGlowColor),
+                    Color.blue(baseGlowColor),
+                )
+                glowPaint.strokeWidth = dpF(1.6f + (if (showGlow) 1.0f * intensity else 0f) + beatEnergy * 3.2f)
+                canvas.drawCircle(cx, cy, outerRadius + dpF(1.3f), glowPaint)
+            }
         }
         canvas.restore()
     }

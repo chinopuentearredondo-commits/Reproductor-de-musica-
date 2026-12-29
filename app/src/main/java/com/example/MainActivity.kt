@@ -1041,6 +1041,9 @@ private fun SonoraMainRoot(
                                         onCheckUpdatesIfDue = {
                                             updateViewModel.checkIfDue(lowPowerMode = isLowPowerMode)
                                         },
+                                        onRefreshUpdateHistory = {
+                                            updateViewModel.refreshHistory(force = false)
+                                        },
                                         onOpenFolders = { viewModel.updateDialogs { it.copy(showFolderPicker = true) } },
                                         onRescanLibrary = { viewModel.rescanLibrary() },
                                         onOpenLyrics = {

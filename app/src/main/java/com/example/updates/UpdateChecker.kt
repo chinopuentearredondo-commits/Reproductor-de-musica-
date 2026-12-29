@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -34,6 +35,10 @@ data class UpdateUiState(
     val autoCheckEnabled: Boolean = true,
     val lastCheckMs: Long = 0L,
     val status: UpdateStatus = UpdateStatus.Idle,
+    val releasesHistory: List<UpdateInfo> = emptyList(),
+    val isLoadingHistory: Boolean = false,
+    val historyFromCache: Boolean = false,
+    val historyError: String? = null,
 )
 
 class UpdateRepository(context: Context) {
@@ -97,6 +102,55 @@ class UpdateRepository(context: Context) {
         )
     }
 
+    fun saveReleasesHistory(releases: List<UpdateInfo>) {
+        val arr = JSONArray()
+        for (item in releases.take(MAX_CACHED_RELEASES)) {
+            val obj = JSONObject().apply {
+                put("tag", item.tagName)
+                put("version", item.versionName)
+                put("title", item.title)
+                put("notes", item.notes)
+                put("url", item.releaseUrl)
+                put("date", item.publishedAt.orEmpty())
+            }
+            arr.put(obj)
+        }
+        prefs.edit().putString(KEY_CACHED_HISTORY_JSON, arr.toString()).apply()
+    }
+
+    fun loadCachedReleasesHistory(): List<UpdateInfo> {
+        val raw = prefs.getString(KEY_CACHED_HISTORY_JSON, null)?.takeIf { it.isNotBlank() }
+            ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val result = ArrayList<UpdateInfo>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val tag = obj.optString("tag").takeIf { it.isNotBlank() } ?: continue
+                val url = obj.optString("url").takeIf { UpdateChecker.isSafeGitHubUrl(it) } ?: continue
+                val version = obj.optString("version").ifBlank { UpdateChecker.normalizeVersion(tag) }
+                val title = obj.optString("title").ifBlank { "Music 3000 $tag" }
+                val notes = obj.optString("notes").orEmpty()
+                val date = obj.optString("date").takeIf { it.isNotBlank() }
+                result.add(
+                    UpdateInfo(
+                        tagName = tag,
+                        versionName = version,
+                        title = title,
+                        notes = notes,
+                        releaseUrl = url,
+                        publishedAt = date,
+                    ),
+                )
+            }
+            result
+        }.getOrDefault(emptyList())
+    }
+
+    fun clearCachedReleasesHistory() {
+        prefs.edit().remove(KEY_CACHED_HISTORY_JSON).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "sonora_update_prefs"
         private const val KEY_GITHUB_REPO = "github_repo"
@@ -108,12 +162,19 @@ class UpdateRepository(context: Context) {
         private const val KEY_CACHED_NOTES = "cached_notes"
         private const val KEY_CACHED_URL = "cached_url"
         private const val KEY_CACHED_DATE = "cached_date"
+        private const val KEY_CACHED_HISTORY_JSON = "cached_releases_history_json"
+        private const val MAX_CACHED_RELEASES = 25
     }
 }
 
 sealed class UpdateCheckResult {
     data class Success(val info: UpdateInfo) : UpdateCheckResult()
     data class Failure(val message: String) : UpdateCheckResult()
+}
+
+sealed class UpdateHistoryResult {
+    data class Success(val releases: List<UpdateInfo>) : UpdateHistoryResult()
+    data class Failure(val message: String) : UpdateHistoryResult()
 }
 
 object UpdateChecker {
@@ -170,6 +231,25 @@ object UpdateChecker {
         return 0
     }
 
+    private fun parseReleaseObject(json: JSONObject, repo: String): UpdateInfo? {
+        if (json.optBoolean("draft", false)) return null
+        val tag = json.optString("tag_name").takeIf { it.isNotBlank() } ?: return null
+        val htmlUrl = json.optString("html_url")
+            .takeIf { isSafeGitHubUrl(it) }
+            ?: "https://github.com/$repo/releases"
+        val title = json.optString("name").ifBlank { "Music 3000 $tag" }
+        val notes = json.optString("body").trim().take(2000)
+        val publishedAt = json.optString("published_at").takeIf { it.isNotBlank() }?.take(10)
+        return UpdateInfo(
+            tagName = tag,
+            versionName = normalizeVersion(tag),
+            title = title,
+            notes = notes,
+            releaseUrl = htmlUrl,
+            publishedAt = publishedAt,
+        )
+    }
+
     suspend fun fetchLatestRelease(repoRaw: String): UpdateCheckResult = withContext(Dispatchers.IO) {
         val repo = cleanRepoInput(repoRaw)
         if (!isValidGithubRepo(repo)) {
@@ -203,26 +283,58 @@ object UpdateChecker {
                 )
             }
             val json = JSONObject(body)
-            val tag = json.optString("tag_name").takeIf { it.isNotBlank() }
+            val parsed = parseReleaseObject(json, repo)
                 ?: return@withContext UpdateCheckResult.Failure("El último lanzamiento no tiene etiqueta de versión.")
-            val htmlUrl = json.optString("html_url")
-                .takeIf { isSafeGitHubUrl(it) }
-                ?: "https://github.com/$repo/releases/latest"
-            val title = json.optString("name").ifBlank { "Music 3000 $tag" }
-            val notes = json.optString("body").trim().take(500)
-            val publishedAt = json.optString("published_at").takeIf { it.isNotBlank() }?.take(10)
-            UpdateCheckResult.Success(
-                UpdateInfo(
-                    tagName = tag,
-                    versionName = normalizeVersion(tag),
-                    title = title,
-                    notes = notes,
-                    releaseUrl = htmlUrl,
-                    publishedAt = publishedAt,
-                ),
-            )
+            UpdateCheckResult.Success(parsed)
         } catch (_: Exception) {
             UpdateCheckResult.Failure("No se pudo conectar con GitHub. Revisa tu conexión a internet.")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    suspend fun fetchReleasesHistory(repoRaw: String, perPage: Int = 15): UpdateHistoryResult = withContext(Dispatchers.IO) {
+        val repo = cleanRepoInput(repoRaw)
+        if (!isValidGithubRepo(repo)) {
+            return@withContext UpdateHistoryResult.Failure(
+                "Configura un repositorio válido (usuario/repositorio).",
+            )
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val safeLimit = perPage.coerceIn(1, 25)
+            val endpoint = "https://api.github.com/repos/$repo/releases?per_page=$safeLimit"
+            conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "Music3000-Android/${BuildConfig.VERSION_NAME}")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.let {
+                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
+            }.orEmpty()
+            if (code == 404) {
+                return@withContext UpdateHistoryResult.Failure(
+                    "No se encontró historial de lanzamientos en $repo.",
+                )
+            }
+            if (code !in 200..299) {
+                return@withContext UpdateHistoryResult.Failure(
+                    "No se pudo cargar el historial ($code).",
+                )
+            }
+            val arr = JSONArray(body)
+            val list = ArrayList<UpdateInfo>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                parseReleaseObject(obj, repo)?.let { list.add(it) }
+            }
+            UpdateHistoryResult.Success(list)
+        } catch (_: Exception) {
+            UpdateHistoryResult.Failure("Sin conexión. Mostrando cambios guardados en el dispositivo.")
         } finally {
             conn?.disconnect()
         }

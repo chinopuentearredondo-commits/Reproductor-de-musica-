@@ -319,6 +319,30 @@ fun BubbleCustomizerBottomSheet(
                 ),
                 modifier = Modifier.testTag("bubble_bass_sensitivity_slider"),
             )
+            Spacer(modifier = Modifier.height(6.dp))
+            BubbleSwitchRow(
+                title = "Glow luminoso",
+                subtitle = "Halo brillante reactivo al ritmo en ambas burbujas",
+                checked = config.glowEnabled,
+                onCheckedChange = { v -> onUpdateConfig { it.copy(glowEnabled = v) } },
+                tag = "bubble_glow_switch",
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            SliderRowHeader(
+                label = "Intensidad de glow",
+                valueText = "${(config.glowIntensity * 100f).toInt()}%",
+            )
+            Slider(
+                value = config.glowIntensity,
+                onValueChange = { v -> onUpdateConfig { it.copy(glowIntensity = v.coerceIn(0.2f, 2.0f)) } },
+                valueRange = 0.2f..2.0f,
+                enabled = config.glowEnabled,
+                colors = SliderDefaults.colors(
+                    thumbColor = SonoraMintAccent,
+                    activeTrackColor = SonoraMintAccent,
+                ),
+                modifier = Modifier.testTag("bubble_glow_intensity_slider"),
+            )
             Spacer(modifier = Modifier.height(8.dp))
             BubbleSwitchRow(
                 title = "Bloquear posición (que no se mueva)",

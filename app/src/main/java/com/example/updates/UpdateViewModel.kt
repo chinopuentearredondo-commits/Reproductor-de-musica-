@@ -29,6 +29,7 @@ class UpdateViewModel(
     private fun buildInitialState(): UpdateUiState {
         val repo = repository.loadGithubRepo()
         val cached = repository.loadCachedRelease()
+        val cachedHistory = repository.loadCachedReleasesHistory()
         val status = when {
             cached != null && UpdateChecker.compareVersions(cached.tagName, BuildConfig.VERSION_NAME) > 0 ->
                 UpdateStatus.UpdateAvailable(cached)
@@ -42,13 +43,29 @@ class UpdateViewModel(
             autoCheckEnabled = repository.loadAutoCheckEnabled(),
             lastCheckMs = repository.loadLastCheckMs(),
             status = status,
+            releasesHistory = cachedHistory,
+            historyFromCache = cachedHistory.isNotEmpty(),
         )
     }
 
     fun saveGithubRepo(rawRepo: String) {
         val cleaned = UpdateChecker.cleanRepoInput(rawRepo)
+        val previous = _uiState.value.githubRepo
         repository.saveGithubRepo(cleaned)
-        _uiState.update { it.copy(githubRepo = cleaned, status = UpdateStatus.Idle) }
+        if (cleaned != previous) {
+            repository.clearCachedReleasesHistory()
+            _uiState.update {
+                it.copy(
+                    githubRepo = cleaned,
+                    status = UpdateStatus.Idle,
+                    releasesHistory = emptyList(),
+                    historyFromCache = false,
+                    historyError = null,
+                )
+            }
+        } else {
+            _uiState.update { it.copy(githubRepo = cleaned) }
+        }
     }
 
     fun setAutoCheckEnabled(enabled: Boolean) {
@@ -79,6 +96,7 @@ class UpdateViewModel(
         if (_uiState.value.status is UpdateStatus.Checking) return
 
         _uiState.update { it.copy(status = UpdateStatus.Checking) }
+        refreshHistory(force = force)
         viewModelScope.launch {
             when (val res = UpdateChecker.fetchLatestRelease(repo)) {
                 is UpdateCheckResult.Success -> {
@@ -101,6 +119,45 @@ class UpdateViewModel(
                 is UpdateCheckResult.Failure -> {
                     _uiState.update { it.copy(status = UpdateStatus.Error(res.message)) }
                     if (force) _messages.tryEmit(res.message)
+                }
+            }
+        }
+    }
+
+    fun refreshHistory(force: Boolean = false) {
+        val current = _uiState.value
+        val repo = current.githubRepo.trim()
+        if (!UpdateChecker.isValidGithubRepo(repo)) {
+            if (force) {
+                _uiState.update { it.copy(historyError = "Configura un repositorio válido (usuario/repositorio).") }
+            }
+            return
+        }
+        if (current.isLoadingHistory) return
+        if (!force && current.releasesHistory.isNotEmpty() && !current.historyFromCache) return
+
+        _uiState.update { it.copy(isLoadingHistory = true, historyError = null) }
+        viewModelScope.launch {
+            when (val res = UpdateChecker.fetchReleasesHistory(repo)) {
+                is UpdateHistoryResult.Success -> {
+                    repository.saveReleasesHistory(res.releases)
+                    _uiState.update {
+                        it.copy(
+                            releasesHistory = res.releases,
+                            isLoadingHistory = false,
+                            historyFromCache = false,
+                            historyError = null,
+                        )
+                    }
+                }
+                is UpdateHistoryResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingHistory = false,
+                            historyFromCache = it.releasesHistory.isNotEmpty(),
+                            historyError = res.message,
+                        )
+                    }
                 }
             }
         }
