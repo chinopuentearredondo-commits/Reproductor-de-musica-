@@ -151,7 +151,7 @@ fun EqualizerScreen(
     val reactiveState = com.example.ui.components.rememberAudioReactiveSnapshot(
         style = if (rhythmEnabled && isPlaying) com.example.data.AnimatedThemeStyle.NEON_SPECTRUM else com.example.data.AnimatedThemeStyle.NONE,
         isPlaying = isPlaying && rhythmEnabled,
-        lowPowerMode = false,
+        lowPowerMode = !rhythmEnabled,
     )
     var activeSubTab by remember { mutableStateOf(EqSubTab.BANDS) }
     var showPresetSheet by remember { mutableStateOf(false) }

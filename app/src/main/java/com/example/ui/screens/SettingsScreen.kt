@@ -127,6 +127,7 @@ fun SettingsScreen(
     onOpenThemesSheet: () -> Unit,
     onOpenMostPlayed: () -> Unit,
     onToggleGameMode: (Boolean) -> Unit,
+    onTogglePerformanceMode: (Boolean) -> Unit = {},
     onToggleAutoOptimizeOnExit: (Boolean) -> Unit,
     onSelectRefreshRateMode: (RefreshRateMode) -> Unit = {},
     onSelectRamCacheProfile: (RamCacheProfile) -> Unit = {},
@@ -404,12 +405,13 @@ fun SettingsScreen(
 
         // 3. MODO JUEGO Y RENDIMIENTO
         item {
+            val perfActive = performanceConfig.gameModeEnabled || performanceConfig.performanceModeEnabled
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = SonoraSurfaceCard.copy(alpha = 0.94f),
                 border = BorderStroke(
                     1.dp,
-                    if (performanceConfig.gameModeEnabled) SonoraMintAccent.copy(alpha = 0.65f) else SonoraDivider,
+                    if (perfActive) SonoraMintAccent.copy(alpha = 0.65f) else SonoraDivider,
                 ),
                 modifier = Modifier.fillMaxWidth(),
             ) {
@@ -423,7 +425,7 @@ fun SettingsScreen(
                                 .size(42.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (performanceConfig.gameModeEnabled) SonoraMintAccent.copy(alpha = 0.22f)
+                                    if (perfActive) SonoraMintAccent.copy(alpha = 0.22f)
                                     else SonoraSurfacePill,
                                 ),
                             contentAlignment = Alignment.Center,
@@ -431,7 +433,7 @@ fun SettingsScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Speed,
                                 contentDescription = null,
-                                tint = if (performanceConfig.gameModeEnabled) SonoraMintAccent else SonoraIndigoBadge,
+                                tint = if (perfActive) SonoraMintAccent else SonoraIndigoBadge,
                                 modifier = Modifier.size(22.dp),
                             )
                         }
@@ -443,18 +445,53 @@ fun SettingsScreen(
                                 color = SonoraTextPrimary,
                             )
                             Text(
-                                text = if (performanceConfig.gameModeEnabled) {
-                                    "Activo: bajo consumo de CPU, GPU y RAM"
-                                } else {
-                                    "Optimizado para jugar sin tirones ni cierres"
+                                text = when {
+                                    performanceConfig.performanceModeEnabled && performanceConfig.gameModeEnabled ->
+                                        "Rendimiento + Juego activos: máxima fluidez"
+                                    performanceConfig.performanceModeEnabled ->
+                                        "Modo rendimiento activo: sin efectos pesados"
+                                    performanceConfig.gameModeEnabled ->
+                                        "Activo: bajo consumo de CPU, GPU y RAM"
+                                    else ->
+                                        "Optimizado para jugar sin tirones ni cierres"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (performanceConfig.gameModeEnabled) SonoraMintAccent else SonoraTextSecondary,
+                                color = if (perfActive) SonoraMintAccent else SonoraTextSecondary,
                             )
                         }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Modo rendimiento",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                "Desactiva fondo animado, desenfoque y sombras para un scroll fluido",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraTextMuted,
+                            )
+                        }
+                        Switch(
+                            checked = performanceConfig.performanceModeEnabled,
+                            onCheckedChange = onTogglePerformanceMode,
+                            modifier = Modifier.testTag("settings_performance_mode_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = SonoraTextPrimary,
+                                checkedTrackColor = SonoraMintAccent.copy(alpha = 0.7f),
+                            ),
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -78,6 +79,7 @@ import com.example.data.TrackListLayoutMode
 import com.example.ui.LibraryHeaderState
 import com.example.ui.components.PinchableTrackList
 import com.example.ui.components.SonoraCategoryBadge
+import com.example.ui.components.TrackScrollObserver
 import com.example.ui.theme.SonoraIndigoBadge
 import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCard
@@ -401,35 +403,59 @@ fun LibraryScreen(
                 )
             }
         } else {
-            // Precompute category stats and grouped collections once per library change (not per scroll/recompose!)
-            val categoryStats = remember(allRawTracks) {
-                val playedCount = allRawTracks.count { it.playCount > 0 || it.totalListenedMs > 0L }
-                val formatCount = allRawTracks.map { it.format.uppercase() }.distinct().size
-                val albumCount = allRawTracks.map { it.album }.distinct().size
-                val artistCount = allRawTracks.map { it.artist }.distinct().size
-                val ratedCount = allRawTracks.count { it.rating > 0 }
-                listOf(playedCount, formatCount, albumCount, artistCount, ratedCount)
+            val viewMode = header.viewMode
+            val categoriesListState = rememberLazyListState()
+            TrackScrollObserver(categoriesListState)
+
+            // Compute stats/groups strictly for the active viewMode (never groupBy unused categories!)
+            val categoryStats = remember(allRawTracks, viewMode) {
+                if (viewMode != LibraryViewMode.CATEGORIES) {
+                    IntArray(5)
+                } else {
+                    val formatSet = HashSet<String>(8)
+                    val albumSet = HashSet<String>(64)
+                    val artistSet = HashSet<String>(64)
+                    var playedCount = 0
+                    var ratedCount = 0
+                    for (t in allRawTracks) {
+                        if (t.playCount > 0 || t.totalListenedMs > 0L) playedCount++
+                        if (t.rating > 0) ratedCount++
+                        formatSet.add(t.format.uppercase())
+                        albumSet.add(t.album)
+                        artistSet.add(t.artist)
+                    }
+                    intArrayOf(playedCount, formatSet.size, albumSet.size, artistSet.size, ratedCount)
+                }
             }
-            val enabledFolderCount = remember(folders) { folders.count { it.isEnabled } }
-            val albums = remember(allRawTracks) {
-                allRawTracks.groupBy { it.album }.entries.sortedBy { it.key.lowercase() }
+            val enabledFolderCount = remember(folders, viewMode) {
+                if (viewMode == LibraryViewMode.CATEGORIES) folders.count { it.isEnabled } else 0
             }
-            val artists = remember(allRawTracks) {
-                allRawTracks.groupBy { it.artist }.entries.sortedBy { it.key.lowercase() }
+            val albums = remember(allRawTracks, viewMode) {
+                if (viewMode == LibraryViewMode.ALBUMS) {
+                    allRawTracks.groupBy { it.album }.entries.sortedBy { it.key.lowercase() }
+                } else emptyList()
             }
-            val formats = remember(allRawTracks) {
-                allRawTracks.groupBy { it.format.uppercase() }.entries.sortedByDescending { it.value.size }
+            val artists = remember(allRawTracks, viewMode) {
+                if (viewMode == LibraryViewMode.ARTISTS) {
+                    allRawTracks.groupBy { it.artist }.entries.sortedBy { it.key.lowercase() }
+                } else emptyList()
+            }
+            val formats = remember(allRawTracks, viewMode) {
+                if (viewMode == LibraryViewMode.FORMATS) {
+                    allRawTracks.groupBy { it.format.uppercase() }.entries.sortedByDescending { it.value.size }
+                } else emptyList()
             }
 
             // Categories / Folders / Albums / Artists / Formats view
             LazyColumn(
+                state = categoriesListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                when (header.viewMode) {
+                when (viewMode) {
                     LibraryViewMode.CATEGORIES -> {
                         val playedCount = categoryStats[0]
                         val formatCount = categoryStats[1]
@@ -437,7 +463,7 @@ fun LibraryScreen(
                         val artistCount = categoryStats[3]
                         val ratedCount = categoryStats[4]
 
-                        item(contentType = "category_card") {
+                        item(key = "cat_all_songs", contentType = "category_card") {
                             CategoryCard(
                                 title = "Todas las canciones",
                                 subtitle = "${allRawTracks.size} pistas",
@@ -446,7 +472,7 @@ fun LibraryScreen(
                                 onClick = onOpenAllSongs,
                             )
                         }
-                        item(contentType = "category_card") {
+                        item(key = "cat_most_played", contentType = "category_card") {
                             CategoryCard(
                                 title = "Más escuchadas",
                                 subtitle = if (playedCount > 0) "$playedCount canciones en tu ranking" else "Empieza a reproducir para ver tu top",
@@ -455,7 +481,7 @@ fun LibraryScreen(
                                 onClick = onOpenMostPlayed,
                             )
                         }
-                        item(contentType = "category_card") {
+                        item(key = "cat_folders", contentType = "category_card") {
                             CategoryCard(
                                 title = "Carpetas",
                                 subtitle = "$enabledFolderCount activas de ${folders.size}",
@@ -464,7 +490,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.FOLDERS, "Carpetas") },
                             )
                         }
-                        item(contentType = "category_card") {
+                        item(key = "cat_formats", contentType = "category_card") {
                             CategoryCard(
                                 title = "Tipos de archivo",
                                 subtitle = "$formatCount formatos (MP3, WAV, FLAC…)",
@@ -473,7 +499,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.FORMATS, "Tipos de archivo") },
                             )
                         }
-                        item(contentType = "category_card") {
+                        item(key = "cat_albums", contentType = "category_card") {
                             CategoryCard(
                                 title = "Álbumes",
                                 subtitle = "$albumCount álbumes",
@@ -482,7 +508,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.ALBUMS, "Álbumes") },
                             )
                         }
-                        item(contentType = "category_card") {
+                        item(key = "cat_artists", contentType = "category_card") {
                             CategoryCard(
                                 title = "Artistas",
                                 subtitle = "$artistCount artistas",
@@ -491,7 +517,7 @@ fun LibraryScreen(
                                 onClick = { onOpenMode(LibraryViewMode.ARTISTS, "Artistas") },
                             )
                         }
-                        item(contentType = "category_card") {
+                        item(key = "cat_rated", contentType = "category_card") {
                             CategoryCard(
                                 title = "Mejor puntuadas",
                                 subtitle = "$ratedCount canciones con estrellas",
@@ -500,7 +526,7 @@ fun LibraryScreen(
                                 onClick = onOpenRated,
                             )
                         }
-                        item(contentType = "category_footer") {
+                        item(key = "cat_footer", contentType = "category_footer") {
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
                                 onClick = onOpenFolderPicker,
@@ -520,28 +546,34 @@ fun LibraryScreen(
 
                     LibraryViewMode.FOLDERS -> {
                         items(folders, key = { it.path }, contentType = { "folder_card" }) { folder ->
+                            val subtitle = remember(folder.trackCount, folder.formats) {
+                                "${folder.trackCount} canciones • ${folder.formats.joinToString("/")}".trimEnd(' ', '•')
+                            }
                             CategoryCard(
                                 title = folder.name,
-                                subtitle = "${folder.trackCount} canciones • ${folder.formats.joinToString("/")}".trimEnd(' ', '•'),
+                                subtitle = subtitle,
                                 icon = Icons.Outlined.FolderOpen,
                                 accent = if (folder.isEnabled) SonoraMintAccent else SonoraTextSecondary,
                                 onClick = { onOpenFolder(folder) },
                             )
                         }
-                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(key = "spacer_folders", contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     LibraryViewMode.ALBUMS -> {
                         items(albums, key = { it.key }, contentType = { "album_card" }) { (album, list) ->
+                            val subtitle = remember(list) {
+                                "${list.firstOrNull()?.artist ?: ""} • ${list.size} canciones"
+                            }
                             CategoryCard(
                                 title = album,
-                                subtitle = "${list.firstOrNull()?.artist ?: ""} • ${list.size} canciones",
+                                subtitle = subtitle,
                                 icon = Icons.Outlined.Album,
                                 accent = Color(0xFFC598F5),
                                 onClick = { onOpenAlbum(album) },
                             )
                         }
-                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(key = "spacer_albums", contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     LibraryViewMode.ARTISTS -> {
@@ -554,7 +586,7 @@ fun LibraryScreen(
                                 onClick = { onOpenArtist(artist) },
                             )
                         }
-                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(key = "spacer_artists", contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     LibraryViewMode.FORMATS -> {
@@ -567,7 +599,7 @@ fun LibraryScreen(
                                 onClick = { onOpenFormat(fmt) },
                             )
                         }
-                        item(contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
+                        item(key = "spacer_formats", contentType = "spacer") { Spacer(modifier = Modifier.height(140.dp)) }
                     }
 
                     else -> Unit
@@ -710,7 +742,10 @@ private fun EmptyLibraryState(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 140.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        item {
+        item(key = "empty_library_card", contentType = "empty_state") {
+            val heroGradient = remember {
+                Brush.verticalGradient(listOf(Color.Transparent, SonoraSurfaceCard))
+            }
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = SonoraSurfaceCard.copy(alpha = 0.9f),
@@ -732,11 +767,7 @@ private fun EmptyLibraryState(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, SonoraSurfaceCard),
-                                    ),
-                                ),
+                                .background(heroGradient),
                         )
                     }
 

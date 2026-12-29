@@ -1,0 +1,44 @@
+# Baseline Profile for Music 3000 (cold startup + smooth LazyColumn scroll)
+# Format: Human-readable ART Baseline Profile rules (https://developer.android.com/topic/performance/baselineprofiles)
+
+# App startup & initialization
+HSPLcom/example/SonoraApp;-><init>()V
+HSPLcom/example/SonoraApp;->onCreate()V
+HSPLcom/example/MainActivity;-><init>()V
+HSPLcom/example/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLcom/example/data/PreferencesRepository;-><init>(Landroid/content/Context;)V
+HSPLcom/example/data/PreferencesRepository;->getUserPreferences()Lkotlinx/coroutines/flow/Flow;
+HSPLcom/example/data/db/SonoraDatabase$Companion;->getInstance(Landroid/content/Context;)Lcom/example/data/db/SonoraDatabase;
+HSPLcom/example/playback/PlaybackController;-><init>(Landroid/content/Context;Lcom/example/data/PreferencesRepository;Lcom/example/data/MusicLibraryRepository;)V
+Lcom/example/ui/MainViewModel;
+Lcom/example/ui/theme/ThemeKt;
+
+# Hot scroll & track list rendering paths
+Lcom/example/ui/screens/LibraryScreenKt;
+Lcom/example/ui/screens/QueuePlaylistsScreenKt;
+Lcom/example/ui/screens/SearchScreenKt;
+Lcom/example/ui/components/PinchableTrackListKt;
+Lcom/example/ui/components/CommonComponentsKt;
+Lcom/example/ui/components/TrackArtModel;
+Lcom/example/ui/components/TrackArtKeyer;
+Lcom/example/ui/components/TrackArtworkFetcher;
+Lcom/example/ui/components/TrackArtworkFetcher$Factory;
+Lcom/example/ui/components/BackgroundLayerKt;
+Lcom/example/ui/components/BackgroundBlurCache;
+Lcom/example/ui/components/ReactiveThemeLayerKt;
+Lcom/example/ui/components/ScrollActivityTracker;
+Lcom/example/ui/components/ReactiveDrawCache;
+Lcom/example/ui/components/MiniPlayerBarKt;
+
+# Compose LazyColumn, Graphics & Coil hot classes
+Landroidx/compose/foundation/lazy/LazyListKt;
+Landroidx/compose/foundation/lazy/LazyListState;
+Landroidx/compose/foundation/lazy/LazyListMeasureKt;
+Landroidx/compose/foundation/lazy/layout/LazyLayoutKt;
+Landroidx/compose/ui/graphics/Canvas;
+Landroidx/compose/ui/graphics/AndroidCanvas;
+Landroidx/compose/runtime/ComposerImpl;
+Lcoil/RealImageLoader;
+Lcoil/request/ImageRequest;
+Lcoil/memory/MemoryCache;
+Lcoil/disk/DiskCache;

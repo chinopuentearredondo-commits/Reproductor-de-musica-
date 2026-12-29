@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.R
 import com.example.data.AudioFolder
@@ -140,6 +141,19 @@ fun formatClockHms(ms: Long): String {
     return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
 }
 
+private val CategoryBadgeBrush = Brush.linearGradient(
+    listOf(Color(0xFF8392EE), SonoraIndigoBadge, Color(0xFF5D6EC8)),
+)
+private val ThumbPillShape = RoundedCornerShape(16.dp)
+private val ThumbSquareShape = RoundedCornerShape(10.dp)
+private val RowCurrentShape = RoundedCornerShape(20.dp)
+private val RowNormalShape = RoundedCornerShape(14.dp)
+private val PlayCountBadgeShape = RoundedCornerShape(8.dp)
+private val RowCurrentBorder = BorderStroke(1.dp, SonoraSurfacePillBorder)
+private val RowSelectedBorder = BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.5f))
+private val RowCurrentContainer = SonoraSurfaceCardActive.copy(alpha = 0.92f)
+private val RowSelectedContainer = SonoraIndigoBadge.copy(alpha = 0.16f)
+
 @Composable
 fun SonoraCategoryBadge(
     modifier: Modifier = Modifier,
@@ -150,11 +164,7 @@ fun SonoraCategoryBadge(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF8392EE), SonoraIndigoBadge, Color(0xFF5D6EC8)),
-                ),
-            ),
+            .background(CategoryBadgeBrush),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -175,8 +185,8 @@ fun AlbumArtThumbnail(
     modifier: Modifier = Modifier,
 ) {
     val shape = when (style) {
-        ThumbnailStyle.PILL -> RoundedCornerShape(16.dp)
-        ThumbnailStyle.SQUARE -> RoundedCornerShape(10.dp)
+        ThumbnailStyle.PILL -> ThumbPillShape
+        ThumbnailStyle.SQUARE -> ThumbSquareShape
         ThumbnailStyle.CIRCLE -> CircleShape
     }
     val actualWidth = when (style) {
@@ -224,6 +234,8 @@ fun AlbumArtThumbnail(
                 ImageRequest.Builder(context)
                     .data(model)
                     .size(bucketPx, bucketPx)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .diskCachePolicy(CachePolicy.ENABLED)
                     .crossfade(false)
                     .build()
             }
@@ -253,64 +265,67 @@ fun AnimatedMiniEqualizer(
     tint: Color = SonoraMintAccent,
     modifier: Modifier = Modifier,
 ) {
-    val barHeights = if (isPlaying) {
-        val transition = rememberInfiniteTransition(label = "eq_bars")
-        val bar1 = transition.animateFloat(
-            initialValue = 0.25f,
-            targetValue = 0.95f,
-            animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
-            label = "b1",
-        )
-        val bar2 = transition.animateFloat(
-            initialValue = 0.9f,
-            targetValue = 0.3f,
-            animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
-            label = "b2",
-        )
-        val bar3 = transition.animateFloat(
-            initialValue = 0.4f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
-            label = "b3",
-        )
-        Triple(bar1, bar2, bar3)
+    if (isPlaying) {
+        PlayingMiniEqualizerCanvas(tint = tint, modifier = modifier)
     } else {
-        null
-    }
+        Canvas(modifier = modifier.size(width = 12.dp, height = 14.dp)) {
+            val barW = 2.5.dp.toPx()
+            val gap = 2.dp.toPx()
+            val minH = 3.dp.toPx()
+            val maxH = size.height
+            val corner = CornerRadius(barW / 2f, barW / 2f)
 
-    // Single GPU Canvas draw pass: zero measure/layout passes per frame inside LazyColumn rows
+            val h1 = (maxH * 0.35f).coerceAtLeast(minH)
+            val h2 = (maxH * 0.65f).coerceAtLeast(minH)
+            val h3 = (maxH * 0.45f).coerceAtLeast(minH)
+
+            drawRoundRect(tint, Offset(0f, maxH - h1), Size(barW, h1), corner)
+            drawRoundRect(tint, Offset(barW + gap, maxH - h2), Size(barW, h2), corner)
+            drawRoundRect(tint, Offset((barW + gap) * 2f, maxH - h3), Size(barW, h3), corner)
+        }
+    }
+}
+
+@Composable
+private fun PlayingMiniEqualizerCanvas(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    // Isolated in its own composable and read strictly in Canvas draw scope so parent rows never recompose
+    val transition = rememberInfiniteTransition(label = "eq_bars")
+    val bar1 = transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(tween(420, easing = LinearEasing), RepeatMode.Reverse),
+        label = "b1",
+    )
+    val bar2 = transition.animateFloat(
+        initialValue = 0.9f,
+        targetValue = 0.3f,
+        animationSpec = infiniteRepeatable(tween(340, easing = LinearEasing), RepeatMode.Reverse),
+        label = "b2",
+    )
+    val bar3 = transition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(500, easing = LinearEasing), RepeatMode.Reverse),
+        label = "b3",
+    )
+
     Canvas(modifier = modifier.size(width = 12.dp, height = 14.dp)) {
         val barW = 2.5.dp.toPx()
         val gap = 2.dp.toPx()
         val minH = 3.dp.toPx()
         val maxH = size.height
         val corner = CornerRadius(barW / 2f, barW / 2f)
-        val f1 = barHeights?.first?.value ?: 0.35f
-        val f2 = barHeights?.second?.value ?: 0.65f
-        val f3 = barHeights?.third?.value ?: 0.45f
 
-        val h1 = (maxH * f1).coerceAtLeast(minH)
-        val h2 = (maxH * f2).coerceAtLeast(minH)
-        val h3 = (maxH * f3).coerceAtLeast(minH)
+        val h1 = (maxH * bar1.value).coerceAtLeast(minH)
+        val h2 = (maxH * bar2.value).coerceAtLeast(minH)
+        val h3 = (maxH * bar3.value).coerceAtLeast(minH)
 
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(0f, maxH - h1),
-            size = Size(barW, h1),
-            cornerRadius = corner,
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset(barW + gap, maxH - h2),
-            size = Size(barW, h2),
-            cornerRadius = corner,
-        )
-        drawRoundRect(
-            color = tint,
-            topLeft = Offset((barW + gap) * 2f, maxH - h3),
-            size = Size(barW, h3),
-            cornerRadius = corner,
-        )
+        drawRoundRect(tint, Offset(0f, maxH - h1), Size(barW, h1), corner)
+        drawRoundRect(tint, Offset(barW + gap, maxH - h2), Size(barW, h2), corner)
+        drawRoundRect(tint, Offset((barW + gap) * 2f, maxH - h3), Size(barW, h3), corner)
     }
 }
 
@@ -328,29 +343,28 @@ fun SongListRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val containerColor = if (isCurrent) {
-        SonoraSurfaceCardActive.copy(alpha = 0.92f)
-    } else if (isSelected) {
-        SonoraIndigoBadge.copy(alpha = 0.16f)
-    } else {
-        Color.Transparent
+    val containerColor = when {
+        isCurrent -> RowCurrentContainer
+        isSelected -> RowSelectedContainer
+        else -> Color.Transparent
     }
-    val border = if (isCurrent) {
-        BorderStroke(1.dp, SonoraSurfacePillBorder)
-    } else if (isSelected) {
-        BorderStroke(1.dp, SonoraIndigoBadge.copy(alpha = 0.5f))
-    } else null
+    val border = when {
+        isCurrent -> RowCurrentBorder
+        isSelected -> RowSelectedBorder
+        else -> null
+    }
+    val rowShape = if (isCurrent) RowCurrentShape else RowNormalShape
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = if (isCurrent) 10.dp else 14.dp, vertical = if (isCurrent) 4.dp else 2.dp)
-            .clip(RoundedCornerShape(if (isCurrent) 20.dp else 14.dp))
+            .clip(rowShape)
             .clickable(onClick = onClick)
             .testTag("song_row_${track.id}"),
         color = containerColor,
         border = border,
-        shape = RoundedCornerShape(if (isCurrent) 20.dp else 14.dp),
+        shape = rowShape,
     ) {
         Row(
             modifier = Modifier
@@ -402,8 +416,11 @@ fun SongListRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
+                val artistAlbumText = remember(track.artist, track.album) {
+                    "${track.artist} - ${track.album}"
+                }
                 Text(
-                    text = "${track.artist} - ${track.album}",
+                    text = artistAlbumText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = SonoraTextSecondary,
                     maxLines = 1,
@@ -429,10 +446,12 @@ fun SongListRow(
                         )
                     }
 
-                    val metaText = if (displayOptions.showFormatBadge) {
-                        "${formatDurationMs(track.durationMs)} | ${track.format.lowercase()}"
-                    } else {
-                        formatDurationMs(track.durationMs)
+                    val metaText = remember(track.durationMs, track.format, displayOptions.showFormatBadge) {
+                        if (displayOptions.showFormatBadge) {
+                            "${formatDurationMs(track.durationMs)} | ${track.format.lowercase()}"
+                        } else {
+                            formatDurationMs(track.durationMs)
+                        }
                     }
                     Text(
                         text = metaText,
@@ -442,13 +461,16 @@ fun SongListRow(
                     )
 
                     if (showPlayCount && track.playCount > 0) {
+                        val playCountLabel = remember(track.playCount, track.totalListenedMs) {
+                            "${track.playCount}× • ${formatListeningHuman(track.totalListenedMs)}"
+                        }
                         Spacer(modifier = Modifier.width(4.dp))
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = PlayCountBadgeShape,
                             color = SonoraMintAccent.copy(alpha = 0.16f),
                         ) {
                             Text(
-                                text = "${track.playCount}× • ${formatListeningHuman(track.totalListenedMs)}",
+                                text = playCountLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SonoraMintAccent,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -694,7 +716,11 @@ fun ListOptionsBottomSheet(
                     .fillMaxWidth()
                     .heightIn(max = 390.dp),
             ) {
-                items(SortOption.entries) { option ->
+                items(
+                    items = SortOption.entries,
+                    key = { it.name },
+                    contentType = { "sort_option" },
+                ) { option ->
                     val selected = option == options.sortOption
                     Row(
                         modifier = Modifier
@@ -1019,7 +1045,11 @@ fun FolderPickerSheet(
                         .heightIn(max = 320.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(folders, key = { it.path }) { folder ->
+                    items(
+                        items = folders,
+                        key = { it.path },
+                        contentType = { "folder_row" },
+                    ) { folder ->
                         Surface(
                             shape = RoundedCornerShape(16.dp),
                             color = SonoraSurfacePill.copy(alpha = 0.55f),

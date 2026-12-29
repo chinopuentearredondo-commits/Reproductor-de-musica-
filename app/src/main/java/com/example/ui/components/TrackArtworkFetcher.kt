@@ -14,10 +14,15 @@ import coil.fetch.Fetcher
 import coil.key.Keyer
 import coil.request.Options
 import coil.size.pxOrElse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Collections
 import java.util.LinkedHashMap
+import kotlin.math.roundToInt
 
 /**
  * Unique per-track artwork descriptor so Coil caches every song separately and never
@@ -49,24 +54,19 @@ class TrackArtworkFetcher(
     private val options: Options,
 ) : Fetcher {
 
-    override suspend fun fetch(): FetchResult? {
+    override suspend fun fetch(): FetchResult? = withContext(Dispatchers.IO) {
         val targetPx = maxOf(
             options.size.width.pxOrElse { 320 },
             options.size.height.pxOrElse { 320 },
         ).coerceIn(96, 1024)
-        val bucket = when {
-            targetPx <= 180 -> "sm"
-            targetPx <= 460 -> "md"
-            else -> "lg"
-        }
-        val safeName = data.trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val diskFile = File(getDiskCacheDir(context), "${safeName}_$bucket.jpg")
+        val bucket = bucketForPx(targetPx)
+        val diskFile = diskFileFor(context, data.trackId, bucket)
 
         // 1. Ultra-fast disk cache hit (0ms MediaMetadataRetriever overhead on scroll/zoom/restart)
         if (diskFile.exists() && diskFile.length() > 64L) {
             val cachedBmp = decodeSampledFile(diskFile.absolutePath, targetPx)
             if (cachedBmp != null) {
-                return DrawableResult(
+                return@withContext DrawableResult(
                     drawable = cachedBmp.toDrawable(context.resources),
                     isSampled = true,
                     dataSource = DataSource.DISK,
@@ -78,7 +78,9 @@ class TrackArtworkFetcher(
         val uri = runCatching { Uri.parse(data.contentUri) }.getOrNull()
         var embeddedBytes: ByteArray? = null
         if (uri != null && !isKnownNoEmbeddedArt(data.trackId)) {
-            embeddedBytes = readEmbeddedPicture(context, uri)
+            embeddedBytes = retrieverSemaphore.withPermit {
+                readEmbeddedPicture(context, uri)
+            }
             if (embeddedBytes == null || embeddedBytes.isEmpty()) {
                 markNoEmbeddedArt(data.trackId)
             }
@@ -88,7 +90,7 @@ class TrackArtworkFetcher(
             val bmp = decodeSampledBytes(embeddedBytes, targetPx)
             if (bmp != null) {
                 saveCompressedToDisk(diskFile, bmp, if (bucket == "sm") 78 else 86)
-                return DrawableResult(
+                return@withContext DrawableResult(
                     drawable = bmp.toDrawable(context.resources),
                     isSampled = true,
                     dataSource = DataSource.DISK,
@@ -101,17 +103,19 @@ class TrackArtworkFetcher(
         if (!fallbackUriStr.isNullOrBlank() && !isKnownNoAlbumArt(data.trackId)) {
             val fallbackUri = runCatching { Uri.parse(fallbackUriStr) }.getOrNull()
             val bmp = if (fallbackUri != null) {
-                runCatching {
-                    context.contentResolver.openInputStream(fallbackUri)?.use { stream ->
-                        val raw = stream.readBytes()
-                        if (raw.isNotEmpty()) decodeSampledBytes(raw, targetPx) else null
-                    }
-                }.getOrNull()
+                retrieverSemaphore.withPermit {
+                    runCatching {
+                        context.contentResolver.openInputStream(fallbackUri)?.use { stream ->
+                            val raw = stream.readBytes()
+                            if (raw.isNotEmpty()) decodeSampledBytes(raw, targetPx) else null
+                        }
+                    }.getOrNull()
+                }
             } else null
 
             if (bmp != null) {
                 saveCompressedToDisk(diskFile, bmp, if (bucket == "sm") 78 else 86)
-                return DrawableResult(
+                return@withContext DrawableResult(
                     drawable = bmp.toDrawable(context.resources),
                     isSampled = true,
                     dataSource = DataSource.DISK,
@@ -121,7 +125,7 @@ class TrackArtworkFetcher(
             }
         }
 
-        return null
+        null
     }
 
     class Factory(private val context: Context) : Fetcher.Factory<TrackArtModel> {
@@ -133,6 +137,8 @@ class TrackArtworkFetcher(
     companion object {
         private const val ART_CACHE_DIR = "track_art_v1"
         private const val MAX_NEG_CACHE = 800
+        // Cap concurrent MediaMetadataRetriever instances to prevent I/O & CPU spikes during fast flings
+        private val retrieverSemaphore = Semaphore(3)
 
         private val noEmbeddedCache: MutableSet<String> = Collections.synchronizedSet(
             Collections.newSetFromMap(
@@ -154,6 +160,17 @@ class TrackArtworkFetcher(
             ),
         )
 
+        private fun bucketForPx(targetPx: Int): String = when {
+            targetPx <= 180 -> "sm"
+            targetPx <= 460 -> "md"
+            else -> "lg"
+        }
+
+        private fun diskFileFor(context: Context, trackId: String, bucket: String): File {
+            val safeName = trackId.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+            return File(getDiskCacheDir(context), "${safeName}_$bucket.jpg")
+        }
+
         private fun isKnownNoEmbeddedArt(trackId: String): Boolean = noEmbeddedCache.contains(trackId)
         private fun markNoEmbeddedArt(trackId: String) { noEmbeddedCache.add(trackId) }
         private fun isKnownNoAlbumArt(trackId: String): Boolean = noAlbumCache.contains(trackId)
@@ -172,19 +189,30 @@ class TrackArtworkFetcher(
 
         /**
          * Public helper reused by FloatingBubbleService so the floating bubble ALWAYS shows
-         * the exact song's own cover art instead of a shared album_id image.
+         * the exact song's own cover art, reusing the disk cache whenever already decoded.
          */
         fun loadTrackArtworkBitmap(
             context: Context,
             contentUri: String,
             albumArtUri: String?,
             targetPx: Int = 256,
+            trackId: String? = null,
         ): Bitmap? {
+            val reqPx = targetPx.coerceIn(96, 1024)
+            val bucket = bucketForPx(reqPx)
+            val cacheFile = if (!trackId.isNullOrBlank()) diskFileFor(context, trackId, bucket) else null
+            if (cacheFile != null && cacheFile.exists() && cacheFile.length() > 64L) {
+                decodeSampledFile(cacheFile.absolutePath, reqPx)?.let { return it }
+            }
+
             val uri = runCatching { Uri.parse(contentUri) }.getOrNull()
             if (uri != null) {
                 val bytes = readEmbeddedPicture(context, uri)
                 if (bytes != null && bytes.isNotEmpty()) {
-                    decodeSampledBytes(bytes, targetPx)?.let { return it }
+                    decodeSampledBytes(bytes, reqPx)?.let { bmp ->
+                        if (cacheFile != null) saveCompressedToDisk(cacheFile, bmp, 82)
+                        return bmp
+                    }
                 }
             }
             if (!albumArtUri.isNullOrBlank()) {
@@ -193,7 +221,11 @@ class TrackArtworkFetcher(
                     runCatching {
                         context.contentResolver.openInputStream(fb)?.use { stream ->
                             val raw = stream.readBytes()
-                            if (raw.isNotEmpty()) return decodeSampledBytes(raw, targetPx)
+                            if (raw.isNotEmpty()) {
+                                return decodeSampledBytes(raw, reqPx)?.also { bmp ->
+                                    if (cacheFile != null) saveCompressedToDisk(cacheFile, bmp, 82)
+                                }
+                            }
                         }
                     }
                 }
@@ -223,7 +255,8 @@ class TrackArtworkFetcher(
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+                downscaleIfNeeded(raw, reqPx)
             }.getOrNull()
         }
 
@@ -237,8 +270,22 @@ class TrackArtworkFetcher(
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.RGB_565
                 }
-                BitmapFactory.decodeFile(path, opts)
+                val raw = BitmapFactory.decodeFile(path, opts) ?: return null
+                downscaleIfNeeded(raw, reqPx)
             }.getOrNull()
+        }
+
+        private fun downscaleIfNeeded(bitmap: Bitmap, reqPx: Int): Bitmap {
+            val maxDim = maxOf(bitmap.width, bitmap.height)
+            if (maxDim <= reqPx || maxDim <= 0) return bitmap
+            val scale = reqPx.toFloat() / maxDim.toFloat()
+            val newW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+            val newH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+            if (scaled !== bitmap) {
+                bitmap.recycle()
+            }
+            return scaled
         }
 
         private fun calculateInSampleSize(width: Int, height: Int, reqPx: Int): Int {
@@ -264,3 +311,4 @@ class TrackArtworkFetcher(
         }
     }
 }
+

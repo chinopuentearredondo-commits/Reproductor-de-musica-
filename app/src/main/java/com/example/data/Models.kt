@@ -132,6 +132,7 @@ enum class ScreenEdgeShape(
 
 data class PerformanceConfig(
     val gameModeEnabled: Boolean = false,
+    val performanceModeEnabled: Boolean = false,
     val autoOptimizeOnExit: Boolean = true,
     val refreshRateMode: RefreshRateMode = RefreshRateMode.AUTO,
     val ramCacheProfile: RamCacheProfile = RamCacheProfile.BALANCED,

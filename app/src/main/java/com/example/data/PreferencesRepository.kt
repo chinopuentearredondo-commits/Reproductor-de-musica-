@@ -58,6 +58,7 @@ class PreferencesRepository(private val context: Context) {
 
         // Performance / Game Mode / Display keys
         val GAME_MODE_ENABLED = booleanPreferencesKey("game_mode_enabled")
+        val PERFORMANCE_MODE_ENABLED = booleanPreferencesKey("performance_mode_enabled")
         val AUTO_OPTIMIZE_ON_EXIT = booleanPreferencesKey("auto_optimize_on_exit")
         val REFRESH_RATE_MODE = stringPreferencesKey("refresh_rate_mode")
         val RAM_CACHE_PROFILE = stringPreferencesKey("ram_cache_profile")
@@ -175,6 +176,7 @@ class PreferencesRepository(private val context: Context) {
             nowPlayingStyle = npStyle,
             performanceConfig = PerformanceConfig(
                 gameModeEnabled = prefs[Keys.GAME_MODE_ENABLED] ?: false,
+                performanceModeEnabled = prefs[Keys.PERFORMANCE_MODE_ENABLED] ?: false,
                 autoOptimizeOnExit = prefs[Keys.AUTO_OPTIMIZE_ON_EXIT] ?: true,
                 refreshRateMode = prefs[Keys.REFRESH_RATE_MODE]?.let { name ->
                     RefreshRateMode.entries.firstOrNull { it.name == name }
@@ -297,6 +299,7 @@ class PreferencesRepository(private val context: Context) {
     suspend fun savePerformanceConfig(config: PerformanceConfig) {
         context.sonoraDataStore.edit { prefs ->
             prefs[Keys.GAME_MODE_ENABLED] = config.gameModeEnabled
+            prefs[Keys.PERFORMANCE_MODE_ENABLED] = config.performanceModeEnabled
             prefs[Keys.AUTO_OPTIMIZE_ON_EXIT] = config.autoOptimizeOnExit
             prefs[Keys.REFRESH_RATE_MODE] = config.refreshRateMode.name
             prefs[Keys.RAM_CACHE_PROFILE] = config.ramCacheProfile.name

@@ -50,6 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,8 +88,10 @@ import com.example.ui.components.DisplaySettingsDialog
 import com.example.ui.components.FloatingBubbleOverlay
 import com.example.ui.components.FolderPickerSheet
 import com.example.ui.components.ListOptionsBottomSheet
+import com.example.ui.components.LocalScrollActivityTracker
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.ReactiveThemeBackground
+import com.example.ui.components.ScrollActivityTracker
 import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.SonoraContextMenuDialog
@@ -669,7 +672,8 @@ private fun SonoraMainRoot(
     }
 
     // Customizable background (theme gradient, preset wallpaper, or user gallery photo) + subtle rhythm layer
-    val isLowPowerMode = prefs.performanceConfig.gameModeEnabled
+    val isLowPowerMode = prefs.performanceConfig.gameModeEnabled || prefs.performanceConfig.performanceModeEnabled
+    val scrollTracker = remember { ScrollActivityTracker() }
     val screenCornerDp = rememberAdaptiveScreenCornerRadiusDp(prefs.performanceConfig.screenEdgeShape)
     val mainEffectiveTheme = if (isLowPowerMode) AnimatedThemeStyle.NONE else prefs.animatedThemeStyle
     val mainReactiveState = rememberAudioReactiveSnapshot(
@@ -705,8 +709,13 @@ private fun SonoraMainRoot(
         }
     }
 
+    CompositionLocalProvider(LocalScrollActivityTracker provides scrollTracker) {
     Box(modifier = Modifier.fillMaxSize()) {
-        SonoraBackgroundLayer(config = prefs.backgroundConfig, lowPowerMode = isLowPowerMode)
+        SonoraBackgroundLayer(
+            config = prefs.backgroundConfig,
+            lowPowerMode = isLowPowerMode,
+            disableBlur = isLowPowerMode,
+        )
         ReactiveThemeBackground(
             style = mainEffectiveTheme,
             snapshotProvider = { mainReactiveState.value },
@@ -986,6 +995,7 @@ private fun SonoraMainRoot(
                                         onOpenThemesSheet = { viewModel.updateDialogs { it.copy(showThemePickerSheet = true) } },
                                         onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
                                         onToggleGameMode = { viewModel.setGameModeEnabled(it) },
+                                        onTogglePerformanceMode = { viewModel.setPerformanceModeEnabled(it) },
                                         onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
                                         onSelectRefreshRateMode = { viewModel.setRefreshRateMode(it) },
                                         onSelectRamCacheProfile = { viewModel.setRamCacheProfile(it) },
@@ -1079,6 +1089,7 @@ private fun SonoraMainRoot(
                     config = prefs.bubbleConfig,
                     positionMsFlow = viewModel.playbackPositionMs,
                     rhythmReactive = !isLowPowerMode,
+                    disableShadows = isLowPowerMode,
                     onExpand = { viewModel.playbackController.setNowPlayingOpen(true) },
                     onTogglePlayPause = { viewModel.playbackController.togglePlayPause() },
                     onSkipPrevious = { viewModel.playbackController.skipPrevious() },
@@ -1326,6 +1337,7 @@ private fun SonoraMainRoot(
                 onCustomizeBubble = { showBubbleCustomizer = true },
                 onRequestOverlayPermission = onRequestOverlayPermission,
                 onToggleGameMode = { viewModel.setGameModeEnabled(it) },
+                onTogglePerformanceMode = { viewModel.setPerformanceModeEnabled(it) },
                 onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
                 onOpenAppBatterySettings = {
                     onSuppressAutoBubble()
@@ -1417,5 +1429,6 @@ private fun SonoraMainRoot(
                 onDismiss = { showBubbleCustomizer = false },
             )
         }
+    }
     }
 }

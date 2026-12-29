@@ -193,7 +193,11 @@ fun NowPlayingScreen(
                 detectTapGestures { /* consume stray tap */ }
             },
     ) {
-        SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
+        SonoraBackgroundLayer(
+            config = backgroundConfig,
+            lowPowerMode = lowPowerMode,
+            disableBlur = lowPowerMode,
+        )
         ReactiveThemeBackground(
             style = effectiveThemeStyle,
             snapshotProvider = { reactiveState.value },
@@ -432,11 +436,15 @@ fun NowPlayingScreen(
                                     scaleX = bassScale
                                     scaleY = bassScale
                                 }
-                                .shadow(
-                                    if (isCompactWindow) 14.dp else 28.dp,
-                                    RoundedCornerShape(if (isCompactWindow) 22.dp else 34.dp),
-                                    ambientColor = if (rgb.isActive) rgb.primary else SonoraIndigoBadge,
-                                    spotColor = if (rgb.isActive) rgb.secondary else SonoraMintAccent,
+                                .then(
+                                    if (!lowPowerMode) {
+                                        Modifier.shadow(
+                                            if (isCompactWindow) 14.dp else 28.dp,
+                                            RoundedCornerShape(if (isCompactWindow) 22.dp else 34.dp),
+                                            ambientColor = if (rgb.isActive) rgb.primary else SonoraIndigoBadge,
+                                            spotColor = if (rgb.isActive) rgb.secondary else SonoraMintAccent,
+                                        )
+                                    } else Modifier,
                                 )
                                 .then(
                                     if (rgbBorderBrush != null) {
@@ -744,25 +752,52 @@ private fun ClassicSeekSection(
 
 @Composable
 private fun NowPlayingWaveStrip(isPlaying: Boolean) {
-    val phaseState = if (isPlaying) {
-        val infinite = rememberInfiniteTransition(label = "wave")
-        infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-            label = "p",
-        )
+    if (isPlaying) {
+        PlayingNowPlayingWaveStrip()
     } else {
-        null
+        val baseFactors = remember {
+            FloatArray(24) { i -> ((i * 37) % 100) / 100f }
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(22.dp)
+                .padding(horizontal = 16.dp),
+        ) {
+            val count = 24
+            val barW = 3.dp.toPx()
+            val minH = 3.dp.toPx()
+            val maxH = 18.dp.toPx().coerceAtMost(size.height)
+            val centerY = size.height / 2f
+            val corner = CornerRadius(barW / 2f, barW / 2f)
+            val step = (size.width - barW) / (count - 1)
+            for (i in 0 until count) {
+                val bh = (maxH * (0.2f + baseFactors[i] * 0.25f)).coerceAtLeast(minH)
+                drawRoundRect(
+                    color = SonoraSurfacePill,
+                    topLeft = Offset(i * step, centerY - bh / 2f),
+                    size = Size(barW, bh),
+                    cornerRadius = corner,
+                )
+            }
+        }
     }
-    val barColor = remember(isPlaying) {
-        if (isPlaying) SonoraMintAccent.copy(alpha = 0.65f) else SonoraSurfacePill
-    }
+}
+
+@Composable
+private fun PlayingNowPlayingWaveStrip() {
+    val infinite = rememberInfiniteTransition(label = "wave")
+    val phaseState = infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+        label = "p",
+    )
+    val barColor = remember { SonoraMintAccent.copy(alpha = 0.65f) }
     val baseFactors = remember {
         FloatArray(24) { i -> ((i * 37) % 100) / 100f }
     }
 
-    // Single GPU Canvas draw pass: eliminates 24x per-frame Box measure/layout recalculations
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -775,17 +810,13 @@ private fun NowPlayingWaveStrip(isPlaying: Boolean) {
         val maxH = 18.dp.toPx().coerceAtMost(size.height)
         val centerY = size.height / 2f
         val corner = CornerRadius(barW / 2f, barW / 2f)
-        val step = if (count > 1) (size.width - barW) / (count - 1) else 0f
-        val phase = phaseState?.value ?: 0f
+        val step = (size.width - barW) / (count - 1)
+        val phase = phaseState.value
 
         for (i in 0 until count) {
             val base = baseFactors[i]
-            val animated = if (isPlaying) {
-                val shift = ((i % 4) * 0.25f + phase) % 1f
-                0.2f + 0.8f * abs(shift - 0.5f) * 2f * (0.4f + base * 0.6f)
-            } else {
-                0.2f + base * 0.25f
-            }
+            val shift = ((i % 4) * 0.25f + phase) % 1f
+            val animated = 0.2f + 0.8f * abs(shift - 0.5f) * 2f * (0.4f + base * 0.6f)
             val bh = (maxH * animated).coerceAtLeast(minH)
             drawRoundRect(
                 color = barColor,
@@ -796,3 +827,4 @@ private fun NowPlayingWaveStrip(isPlaying: Boolean) {
         }
     }
 }
+

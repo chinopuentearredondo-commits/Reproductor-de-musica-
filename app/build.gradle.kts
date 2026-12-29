@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.sonoraplayer.kqzmvp"
     minSdk = 24
     targetSdk = 37
-    versionCode = 30
-    versionName = "30.0"
+    versionCode = 31
+    versionName = "31.0"
     System.getenv("CI_VERSION_CODE")?.toIntOrNull()?.let { versionCode = it }
     System.getenv("CI_VERSION_NAME")?.takeIf { it.isNotBlank() }?.let { versionName = it }
     val ciGithubRepo = System.getenv("CI_GITHUB_REPO")?.trim()?.replace("\"", "").orEmpty()
@@ -46,8 +46,10 @@ android {
 
   buildTypes {
     release {
+      isDebuggable = false
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -107,6 +109,7 @@ dependencies {
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
+  implementation(libs.androidx.profileinstaller)
   // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)

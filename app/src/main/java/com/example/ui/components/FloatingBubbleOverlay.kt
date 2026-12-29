@@ -81,6 +81,7 @@ fun CircularSpinningBubble(
     progress: Float,
     config: FloatingBubbleConfig,
     rhythmReactive: Boolean = true,
+    disableShadows: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val activeRhythm = rhythmReactive && config.rhythmEnabled && isPlaying
@@ -130,7 +131,13 @@ fun CircularSpinningBubble(
                 }
             }
             .alpha(config.opacity.coerceIn(0.2f, 1.0f))
-            .shadow(12.dp, CircleShape, ambientColor = ringColor, spotColor = ringColor)
+            .then(
+                if (!disableShadows) {
+                    Modifier.shadow(12.dp, CircleShape, ambientColor = ringColor, spotColor = ringColor)
+                } else {
+                    Modifier
+                },
+            )
             .clip(CircleShape)
             .background(Color(0xFF141C17)),
         contentAlignment = Alignment.Center,
@@ -218,6 +225,7 @@ fun FloatingBubbleOverlay(
     onDismiss: () -> Unit,
     positionMsFlow: StateFlow<Long>? = null,
     rhythmReactive: Boolean = true,
+    disableShadows: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val visible = playback.isInAppBubbleVisible && playback.currentTrack != null
@@ -329,6 +337,7 @@ fun FloatingBubbleOverlay(
                         progress = bubbleProgress,
                         config = config,
                         rhythmReactive = rhythmReactive,
+                        disableShadows = disableShadows,
                     )
                 }
 

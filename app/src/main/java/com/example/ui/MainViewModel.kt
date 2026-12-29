@@ -411,6 +411,17 @@ class MainViewModel(
         }
     }
 
+    fun setPerformanceModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(performanceModeEnabled = enabled)
+            preferences.savePerformanceConfig(next)
+            _messages.tryEmit(
+                if (enabled) "Modo rendimiento activado: sin fondo animado, desenfoque ni sombras"
+                else "Modo rendimiento desactivado",
+            )
+        }
+    }
+
     fun setAutoOptimizeOnExit(enabled: Boolean) {
         viewModelScope.launch {
             val next = userPreferences.value.performanceConfig.copy(autoOptimizeOnExit = enabled)

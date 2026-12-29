@@ -53,8 +53,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.Coil
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.ui.components.TrackArtModel
+import com.example.ui.components.TrackScrollObserver
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.R
 import com.example.data.AudioTrack
@@ -98,6 +100,7 @@ fun QueuePlaylistsScreen(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    TrackScrollObserver(listState)
     var initialScrollDoneForId by remember { mutableStateOf<String?>(null) }
     val queueStartOffset = 4 + playlists.size
 
@@ -140,7 +143,10 @@ fun QueuePlaylistsScreen(
                         imageLoader.enqueue(
                             ImageRequest.Builder(context)
                                 .data(TrackArtModel(t.id, t.contentUri, t.albumArtUri))
-                                .size(160)
+                                .size(160, 160)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .crossfade(false)
                                 .build(),
                         )
                     }
@@ -154,7 +160,7 @@ fun QueuePlaylistsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 150.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item {
+        item(key = "queue_screen_header", contentType = "screen_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -178,7 +184,7 @@ fun QueuePlaylistsScreen(
         }
 
         // Shortcut card: Most Played Songs
-        item {
+        item(key = "queue_most_played_shortcut", contentType = "shortcut_card") {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = SonoraSurfaceCard,
@@ -218,7 +224,7 @@ fun QueuePlaylistsScreen(
         }
 
         // Custom playlists header + Create / Import / Export actions
-        item {
+        item(key = "playlists_header", contentType = "section_header") {
             Spacer(modifier = Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -356,7 +362,7 @@ fun QueuePlaylistsScreen(
             }
         }
 
-        item {
+        item(key = "queue_section_header", contentType = "section_header") {
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = "${stringResource(R.string.queue_title)} (${playback.queue.size})",
@@ -366,7 +372,7 @@ fun QueuePlaylistsScreen(
         }
 
         if (playback.queue.isEmpty()) {
-            item {
+            item(key = "queue_empty_state", contentType = "empty_state") {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = SonoraSurfaceCard.copy(alpha = 0.7f),
@@ -444,8 +450,11 @@ private fun QueueRow(
                     if (isCurrent) {
                         AnimatedMiniEqualizer(isPlaying = isPlaying)
                     }
+                    val subtitle = remember(track.durationMs, track.format, track.artist) {
+                        "${formatDurationMs(track.durationMs)} | ${track.format.lowercase()} • ${track.artist}"
+                    }
                     Text(
-                        text = "${formatDurationMs(track.durationMs)} | ${track.format.lowercase()} • ${track.artist}",
+                        text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = SonoraTextSecondary,
                         maxLines = 1,

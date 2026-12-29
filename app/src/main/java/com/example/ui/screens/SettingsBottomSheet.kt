@@ -104,6 +104,7 @@ fun SettingsBottomSheet(
     onCustomizeBubble: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onToggleGameMode: (Boolean) -> Unit,
+    onTogglePerformanceMode: (Boolean) -> Unit = {},
     onToggleAutoOptimizeOnExit: (Boolean) -> Unit,
     onOpenAppBatterySettings: () -> Unit,
     onOpenFolders: () -> Unit,
@@ -401,6 +402,14 @@ fun SettingsBottomSheet(
                 // 4. RENDIMIENTO Y BATERÍA
                 item(key = "sec_performance") {
                     SettingsGroupCard(title = "Rendimiento y batería", icon = Icons.Outlined.Speed) {
+                        SettingsToggleRow(
+                            title = "Modo rendimiento",
+                            subtitle = "Desactiva fondo animado, desenfoque y sombras para scroll fluido",
+                            checked = performanceConfig.performanceModeEnabled,
+                            onCheckedChange = onTogglePerformanceMode,
+                            testTag = "settings_sheet_performance_mode_switch",
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
                         SettingsToggleRow(
                             title = "Modo Juego",
                             subtitle = "Baja FPS de efectos y desenfoque para no afectar juegos",

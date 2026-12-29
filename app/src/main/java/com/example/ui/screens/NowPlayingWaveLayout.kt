@@ -396,7 +396,11 @@ fun NowPlayingWaveLayout(
                 detectTapGestures { /* absorb stray taps */ }
             },
     ) {
-        SonoraBackgroundLayer(config = backgroundConfig, lowPowerMode = lowPowerMode)
+        SonoraBackgroundLayer(
+            config = backgroundConfig,
+            lowPowerMode = lowPowerMode,
+            disableBlur = lowPowerMode,
+        )
 
         // Audio-reactive animated theme overlay (Pulso Bajo / Aurora / Espectro / RGB Gamer)
         ReactiveThemeBackground(
@@ -527,11 +531,15 @@ fun NowPlayingWaveLayout(
                             scaleX = bassScale
                             scaleY = bassScale
                         }
-                        .shadow(
-                            elevation = if (isCompactWindow) 12.dp else 20.dp,
-                            shape = RoundedCornerShape(if (isCompactWindow) 18.dp else 24.dp),
-                            ambientColor = if (rgb.isActive) rgb.primary else Color.Black,
-                            spotColor = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
+                        .then(
+                            if (!lowPowerMode) {
+                                Modifier.shadow(
+                                    elevation = if (isCompactWindow) 12.dp else 20.dp,
+                                    shape = RoundedCornerShape(if (isCompactWindow) 18.dp else 24.dp),
+                                    ambientColor = if (rgb.isActive) rgb.primary else Color.Black,
+                                    spotColor = if (rgb.isActive) rgb.secondary else SonoraIndigoBadge,
+                                )
+                            } else Modifier,
                         )
                         .then(
                             if (coverBorderBrush != null) {
@@ -1093,7 +1101,11 @@ fun NowPlayingWaveLayout(
                         ),
                         modifier = Modifier
                             .size(skipSize)
-                            .shadow(10.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .then(
+                                if (!lowPowerMode) {
+                                    Modifier.shadow(10.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                                } else Modifier,
+                            )
                             .clip(CircleShape)
                             .clickable(onClick = onPrevious)
                             .testTag("wave_prev_track"),
@@ -1125,11 +1137,15 @@ fun NowPlayingWaveLayout(
                                 scaleX = playScale
                                 scaleY = playScale
                             }
-                            .shadow(
-                                elevation = 18.dp,
-                                shape = CircleShape,
-                                ambientColor = if (rgb.isActive) accentColor else Color.Black,
-                                spotColor = if (rgb.isActive) secondaryAccent else Color.Black,
+                            .then(
+                                if (!lowPowerMode) {
+                                    Modifier.shadow(
+                                        elevation = 18.dp,
+                                        shape = CircleShape,
+                                        ambientColor = if (rgb.isActive) accentColor else Color.Black,
+                                        spotColor = if (rgb.isActive) secondaryAccent else Color.Black,
+                                    )
+                                } else Modifier,
                             )
                             .clip(CircleShape)
                             .clickable(onClick = onTogglePlayPause)
@@ -1154,7 +1170,11 @@ fun NowPlayingWaveLayout(
                         ),
                         modifier = Modifier
                             .size(skipSize)
-                            .shadow(10.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                            .then(
+                                if (!lowPowerMode) {
+                                    Modifier.shadow(10.dp, CircleShape, ambientColor = Color.Black, spotColor = Color.Black)
+                                } else Modifier,
+                            )
                             .clip(CircleShape)
                             .clickable(onClick = onNext)
                             .testTag("wave_next_track"),

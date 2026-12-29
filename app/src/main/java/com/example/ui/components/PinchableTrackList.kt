@@ -65,6 +65,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.Coil
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.data.AudioTrack
@@ -124,6 +125,7 @@ fun PinchableTrackList(
     }
 
     val listState = rememberLazyListState()
+    TrackScrollObserver(listState)
     var initialScrollDoneForId by remember { mutableStateOf<String?>(null) }
 
     // Scroll to the active track automatically when opening the list and whenever the track changes
@@ -179,7 +181,10 @@ fun PinchableTrackList(
                     val t = tracks[i]
                     val req = ImageRequest.Builder(context)
                         .data(TrackArtModel(t.id, t.contentUri, t.albumArtUri))
-                        .size(bucketPx)
+                        .size(bucketPx, bucketPx)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .crossfade(false)
                         .build()
                     imageLoader.enqueue(req)
                 }
@@ -418,6 +423,18 @@ fun PinchableTrackList(
     }
 }
 
+private val GridScrimBrush = Brush.verticalGradient(
+    listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
+)
+private val GridFormatBadgeShape = RoundedCornerShape(6.dp)
+private val GridCompactCardShape = RoundedCornerShape(14.dp)
+private val GridNormalCardShape = RoundedCornerShape(18.dp)
+private val GridCompactTopClip = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp)
+private val GridNormalTopClip = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
+private val GridDefaultBorder = BorderStroke(0.6.dp, SonoraSurfacePillBorder.copy(alpha = 0.25f))
+private val GridCurrentBorder = BorderStroke(1.2.dp, SonoraMintAccent.copy(alpha = 0.7f))
+private val GridSelectedBorder = BorderStroke(1.5.dp, SonoraMintAccent)
+
 @Composable
 private fun TrackGridCard(
     track: AudioTrack,
@@ -430,21 +447,22 @@ private fun TrackGridCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val radius = if (compact) 14.dp else 18.dp
+    val cardShape = if (compact) GridCompactCardShape else GridNormalCardShape
+    val topClip = if (compact) GridCompactTopClip else GridNormalTopClip
     Surface(
-        shape = RoundedCornerShape(radius),
+        shape = cardShape,
         color = when {
             isSelected -> SonoraMintAccent.copy(alpha = 0.16f)
             isCurrent -> SonoraSurfaceCardActive
             else -> SonoraSurfaceCard.copy(alpha = 0.65f)
         },
         border = when {
-            isSelected -> BorderStroke(1.5.dp, SonoraMintAccent)
-            isCurrent -> BorderStroke(1.2.dp, SonoraMintAccent.copy(alpha = 0.7f))
-            else -> BorderStroke(0.6.dp, SonoraSurfacePillBorder.copy(alpha = 0.25f))
+            isSelected -> GridSelectedBorder
+            isCurrent -> GridCurrentBorder
+            else -> GridDefaultBorder
         },
         modifier = modifier
-            .clip(RoundedCornerShape(radius))
+            .clip(cardShape)
             .clickable(onClick = onClick)
             .testTag("track_grid_card_${track.id}"),
     ) {
@@ -453,7 +471,7 @@ private fun TrackGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1f)
-                    .clip(RoundedCornerShape(topStart = radius, topEnd = radius)),
+                    .clip(topClip),
             ) {
                 AlbumArtThumbnail(
                     track = track,
@@ -468,23 +486,22 @@ private fun TrackGridCard(
                         .fillMaxWidth()
                         .height(34.dp)
                         .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.55f)),
-                            ),
-                        ),
+                        .background(GridScrimBrush),
                 )
 
                 if (showFormatBadge && !compact) {
+                    val badgeLabel = remember(track.durationMs, track.format) {
+                        "${formatDurationMs(track.durationMs)} • ${track.format.uppercase()}"
+                    }
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
+                        shape = GridFormatBadgeShape,
                         color = Color.Black.copy(alpha = 0.68f),
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(6.dp),
                     ) {
                         Text(
-                            text = "${formatDurationMs(track.durationMs)} • ${track.format.uppercase()}",
+                            text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = SonoraTextPrimary,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -612,10 +629,12 @@ private fun CompactTextSongRow(
 
             Spacer(modifier = Modifier.width(10.dp))
 
-            val metaText = if (showFormatBadge) {
-                "${formatDurationMs(track.durationMs)} | ${track.format.lowercase()}"
-            } else {
-                formatDurationMs(track.durationMs)
+            val metaText = remember(track.durationMs, track.format, showFormatBadge) {
+                if (showFormatBadge) {
+                    "${formatDurationMs(track.durationMs)} | ${track.format.lowercase()}"
+                } else {
+                    formatDurationMs(track.durationMs)
+                }
             }
             Text(
                 text = metaText,
