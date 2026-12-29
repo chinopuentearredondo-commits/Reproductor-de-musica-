@@ -20,6 +20,9 @@ import com.example.data.NowPlayingStyle
 import com.example.data.PlaybackUiState
 import com.example.data.PlaylistSummary
 import com.example.data.PreferencesRepository
+import com.example.data.RamCacheProfile
+import com.example.data.RefreshRateMode
+import com.example.data.ScreenEdgeShape
 import com.example.data.SonoraRepository
 import com.example.data.SortOption
 import com.example.data.ThumbnailStyle
@@ -412,6 +415,38 @@ class MainViewModel(
         viewModelScope.launch {
             val next = userPreferences.value.performanceConfig.copy(autoOptimizeOnExit = enabled)
             preferences.savePerformanceConfig(next)
+        }
+    }
+
+    fun setRefreshRateMode(mode: RefreshRateMode) {
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(refreshRateMode = mode)
+            preferences.savePerformanceConfig(next)
+            _messages.tryEmit("Refresco: ${mode.displayName}")
+        }
+    }
+
+    fun setRamCacheProfile(profile: RamCacheProfile) {
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(ramCacheProfile = profile)
+            preferences.savePerformanceConfig(next)
+            _messages.tryEmit("Memoria caché: ${profile.displayName}")
+        }
+    }
+
+    fun setListPreloadCount(count: Int) {
+        val clamped = count.coerceIn(0, 30)
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(listPreloadCount = clamped)
+            preferences.savePerformanceConfig(next)
+        }
+    }
+
+    fun setScreenEdgeShape(shape: ScreenEdgeShape) {
+        viewModelScope.launch {
+            val next = userPreferences.value.performanceConfig.copy(screenEdgeShape = shape)
+            preferences.savePerformanceConfig(next)
+            _messages.tryEmit("Bordes RGB: ${shape.displayName}")
         }
     }
 

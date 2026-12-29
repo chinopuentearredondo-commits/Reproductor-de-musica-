@@ -144,6 +144,93 @@ fun ThemeStyleBottomSheet(
                     .heightIn(max = 500.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                // QUICK CUSTOM IMAGE PICKER (prominent right at top of Temas)
+                item(key = "custom_bg_quick_card") {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (backgroundConfig.preset == BackgroundPreset.CUSTOM && customFile != null) {
+                            SonoraIndigoBadge.copy(alpha = 0.22f)
+                        } else {
+                            SonoraSurfaceCard
+                        },
+                        border = BorderStroke(
+                            width = if (backgroundConfig.preset == BackgroundPreset.CUSTOM && customFile != null) 1.5.dp else 1.dp,
+                            color = SonoraMintAccent.copy(alpha = 0.6f),
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .clickable(onClick = onPickCustomBackground)
+                            .testTag("theme_custom_image_quick_card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(SonoraMintAccent.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (customFile != null) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(customFile)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = "Imagen personalizada actual",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AddPhotoAlternate,
+                                        contentDescription = null,
+                                        tint = SonoraMintAccent,
+                                        modifier = Modifier.size(24.dp),
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (customFile != null) "Imagen personalizada activa" else "Imagen personalizada",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = SonoraTextPrimary,
+                                )
+                                Text(
+                                    text = if (customFile != null) {
+                                        "Toca para cambiar tu foto de fondo"
+                                    } else {
+                                        "Pon cualquier foto de tu galería como fondo"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SonoraTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (customFile != null) {
+                                TextButton(
+                                    onClick = onResetBackground,
+                                    modifier = Modifier.testTag("theme_custom_image_remove"),
+                                ) {
+                                    Text("Quitar", color = SonoraTextMuted)
+                                }
+                            } else {
+                                Text(
+                                    text = "Elegir",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = SonoraMintAccent,
+                                    modifier = Modifier.padding(horizontal = 8.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // SECTION 0: Audio-reactive animated themes (incl. full RGB Gamer)
                 item(key = "animated_themes_section") {
                     Surface(

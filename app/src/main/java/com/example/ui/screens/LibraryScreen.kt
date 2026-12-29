@@ -124,6 +124,7 @@ fun LibraryScreen(
     onOpenSettings: () -> Unit = {},
     onChangeListLayoutMode: (TrackListLayoutMode) -> Unit = {},
     isInitialLoading: Boolean = false,
+    preloadCount: Int = 10,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -393,6 +394,7 @@ fun LibraryScreen(
                     onRemoveClick = if (activePlId != null) {
                         { track -> onRemoveFromActivePlaylist(activePlId, track.id) }
                     } else null,
+                    preloadCount = preloadCount,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),

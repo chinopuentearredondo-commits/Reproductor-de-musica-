@@ -16,6 +16,9 @@ import kotlin.math.sqrt
  */
 object AudioReactiveEngine {
 
+    @Volatile var subBassLevel: Float = 0f
+        private set
+
     @Volatile var bassLevel: Float = 0f
         private set
 
@@ -50,9 +53,11 @@ object AudioReactiveEngine {
     @Volatile private var liveVersion: Int = 0
 
     // Internal DSP filter states (accessed strictly on the audio rendering thread)
+    private var subLpState = 0f
     private var lpState = 0f
     private var prevSample = 0f
-    private var avgBass = 0.05f
+    private var avgBass = 0.045f
+    private var smoothSubBass = 0f
     private var smoothBass = 0f
     private var smoothMid = 0f
     private var smoothTreble = 0f
@@ -61,6 +66,7 @@ object AudioReactiveEngine {
     private var lastSampleRate = 0
 
     // Cached 1-pole filter coefficients
+    private var subLpAlpha = 0.015f
     private var lpAlpha = 0.025f
 
     fun setActiveTrack(trackId: String, durationMs: Long) {
@@ -113,14 +119,17 @@ object AudioReactiveEngine {
     }
 
     fun reset() {
+        subLpState = 0f
         lpState = 0f
         prevSample = 0f
+        smoothSubBass = 0f
         smoothBass = 0f
         smoothMid = 0f
         smoothTreble = 0f
         smoothVol = 0f
         smoothBeat = 0f
-        avgBass = 0.05f
+        avgBass = 0.045f
+        subBassLevel = 0f
         bassLevel = 0f
         midLevel = 0f
         trebleLevel = 0f
@@ -146,9 +155,10 @@ object AudioReactiveEngine {
         val effSr = (sampleRate / stride).coerceAtLeast(1000)
         if (sampleRate != lastSampleRate) {
             lastSampleRate = sampleRate
+            // ~95 Hz low-pass isolates kick drums & 808 sub-bass for ultra-responsive bubble pulses
+            subLpAlpha = (1.0 - exp(-2.0 * PI * 95.0 / effSr)).toFloat().coerceIn(0.008f, 0.45f)
             // ~180 Hz 1-pole low-pass cutoff for punchy bass isolation
-            val fc = 180.0
-            lpAlpha = (1.0 - exp(-2.0 * PI * fc / effSr)).toFloat().coerceIn(0.01f, 0.5f)
+            lpAlpha = (1.0 - exp(-2.0 * PI * 180.0 / effSr)).toFloat().coerceIn(0.01f, 0.5f)
         }
 
         val frameStep = channels * stride
@@ -156,10 +166,13 @@ object AudioReactiveEngine {
         if (frames <= 0) return
 
         var sumAll = 0.0
+        var sumSub = 0.0
         var sumBass = 0.0
         var sumTreble = 0.0
+        var localSubLp = subLpState
         var localLp = lpState
         var localPrev = prevSample
+        val sAlpha = subLpAlpha
         val alpha = lpAlpha
         val invShort = INV_SHORT_MAX
 
@@ -172,51 +185,56 @@ object AudioReactiveEngine {
                 samples[idx] * invShort
             }
 
-            // Low-pass isolates bass (< 180 Hz)
+            localSubLp += sAlpha * (mono - localSubLp)
             localLp += alpha * (mono - localLp)
             val hp = mono - localPrev
             localPrev = mono
 
             sumAll += (mono * mono)
+            sumSub += (localSubLp * localSubLp)
             sumBass += (localLp * localLp)
             sumTreble += (hp * hp)
             count++
             idx += frameStep
         }
 
+        subLpState = localSubLp
         lpState = localLp
         prevSample = localPrev
         if (count == 0) return
 
         val invN = 1.0 / count.toDouble()
         val rmsAll = sqrt(sumAll * invN).toFloat()
+        val rmsSub = sqrt(sumSub * invN).toFloat()
         val rmsBass = sqrt(sumBass * invN).toFloat()
         val rmsTreble = sqrt(sumTreble * invN).toFloat()
 
-        // Scale musical RMS ranges with high sensitivity so quiet intros, vocals & heavy drops all read vividly
-        val rawVol = (rmsAll * 4.2f).coerceIn(0f, 1f)
-        val rawBass = (rmsBass * 5.8f).coerceIn(0f, 1f)
-        val rawTreble = (rmsTreble * 4.4f).coerceIn(0f, 1f)
-        val rawMid = ((rawVol * 1.25f) - (rawBass * 0.30f) - (rawTreble * 0.22f)).coerceIn(0f, 1f)
+        val rawVol = (rmsAll * 4.5f).coerceIn(0f, 1f)
+        val rawSub = (rmsSub * 7.6f).coerceIn(0f, 1f)
+        val rawBass = (rmsBass * 6.4f).coerceIn(0f, 1f)
+        val rawTreble = (rmsTreble * 4.6f).coerceIn(0f, 1f)
+        val rawMid = ((rawVol * 1.28f) - (rawBass * 0.28f) - (rawTreble * 0.22f)).coerceIn(0f, 1f)
 
         // Responsive dynamic baseline for punchy kick/drop detection across all genres
-        avgBass = avgBass * 0.90f + rawBass * 0.10f
-        val kickExcess = (rawBass - avgBass * 1.10f).coerceAtLeast(0f)
-        val rawBeat = if (rawBass > 0.09f) min(1f, kickExcess * 5.2f) else 0f
+        val bassCombined = (rawSub * 0.55f + rawBass * 0.45f)
+        avgBass = avgBass * 0.89f + bassCombined * 0.11f
+        val kickExcess = (bassCombined - avgBass * 1.06f).coerceAtLeast(0f)
+        val rawBeat = if (bassCombined > 0.06f) min(1f, kickExcess * 6.0f) else 0f
 
-        // Crisp attack, smooth musical decay envelopes
-        smoothVol = if (rawVol > smoothVol) smoothVol * 0.22f + rawVol * 0.78f else smoothVol * 0.74f + rawVol * 0.26f
-        smoothBass = if (rawBass > smoothBass) smoothBass * 0.16f + rawBass * 0.84f else smoothBass * 0.72f + rawBass * 0.28f
-        smoothMid = if (rawMid > smoothMid) smoothMid * 0.24f + rawMid * 0.76f else smoothMid * 0.76f + rawMid * 0.24f
-        smoothTreble = if (rawTreble > smoothTreble) smoothTreble * 0.20f + rawTreble * 0.80f else smoothTreble * 0.76f + rawTreble * 0.24f
-        smoothBeat = if (rawBeat > smoothBeat) rawBeat else smoothBeat * 0.68f
+        smoothVol = if (rawVol > smoothVol) smoothVol * 0.18f + rawVol * 0.82f else smoothVol * 0.72f + rawVol * 0.28f
+        smoothSubBass = if (rawSub > smoothSubBass) smoothSubBass * 0.10f + rawSub * 0.90f else smoothSubBass * 0.68f + rawSub * 0.32f
+        smoothBass = if (rawBass > smoothBass) smoothBass * 0.12f + rawBass * 0.88f else smoothBass * 0.70f + rawBass * 0.30f
+        smoothMid = if (rawMid > smoothMid) smoothMid * 0.20f + rawMid * 0.80f else smoothMid * 0.74f + rawMid * 0.26f
+        smoothTreble = if (rawTreble > smoothTreble) smoothTreble * 0.18f + rawTreble * 0.82f else smoothTreble * 0.74f + rawTreble * 0.26f
+        smoothBeat = if (rawBeat > smoothBeat) rawBeat else smoothBeat * 0.66f
 
         volumeLevel = smoothVol
+        subBassLevel = smoothSubBass
         bassLevel = smoothBass
         midLevel = smoothMid
         trebleLevel = smoothTreble
         beatPulse = smoothBeat
-        isSilent = smoothVol < 0.015f && abs(rawVol) < 0.015f
+        isSilent = smoothVol < 0.012f && abs(rawVol) < 0.012f
         lastUpdateNanos = System.nanoTime()
     }
 

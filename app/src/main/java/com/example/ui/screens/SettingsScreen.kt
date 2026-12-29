@@ -47,12 +47,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import kotlin.math.roundToInt
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,12 +80,16 @@ import com.example.data.FloatingBubbleConfig
 import com.example.data.ListeningStatsSummary
 import com.example.data.PerformanceConfig
 import com.example.data.PlaybackUiState
+import com.example.data.RamCacheProfile
+import com.example.data.RefreshRateMode
+import com.example.data.ScreenEdgeShape
 import com.example.ui.components.CircularSpinningBubble
 import com.example.ui.components.SonoraCategoryBadge
 import com.example.ui.components.UpdateCheckerCard
 import com.example.ui.components.formatClockHms
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
+import com.example.ui.components.rememberDetectedScreenSummary
 import com.example.updates.UpdateUiState
 import com.example.ui.theme.SonoraAmberStar
 import com.example.ui.theme.SonoraBgForestMid
@@ -121,6 +128,10 @@ fun SettingsScreen(
     onOpenMostPlayed: () -> Unit,
     onToggleGameMode: (Boolean) -> Unit,
     onToggleAutoOptimizeOnExit: (Boolean) -> Unit,
+    onSelectRefreshRateMode: (RefreshRateMode) -> Unit = {},
+    onSelectRamCacheProfile: (RamCacheProfile) -> Unit = {},
+    onSetListPreloadCount: (Int) -> Unit = {},
+    onSelectScreenEdgeShape: (ScreenEdgeShape) -> Unit = {},
     onOpenAppBatterySettings: () -> Unit,
     onToggleAutoBubble: (Boolean) -> Unit,
     onCustomizeBubble: () -> Unit,
@@ -671,6 +682,204 @@ fun SettingsScreen(
                             else "Reproduce una pista para probar la burbuja",
                             color = SonoraTextPrimary,
                         )
+                    }
+                }
+            }
+        }
+
+        // 4b. PANTALLA, FLUIDEZ Y MEMORIA (Hz, caché RAM, precarga de portadas y bordes RGB)
+        item(key = "settings_display_perf_card") {
+            val detectedScreen = rememberDetectedScreenSummary()
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = SonoraSurfaceCard.copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, SonoraDivider),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_perf_memory_card"),
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(CircleShape)
+                                .background(SonoraIndigoBadge.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Tune,
+                                contentDescription = null,
+                                tint = SonoraMintAccent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pantalla, fluidez y memoria",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SonoraTextPrimary,
+                            )
+                            Text(
+                                text = "Ajusta Hz, RAM, precarga de portadas y bordes RGB según tu equipo",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SonoraTextSecondary,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Tasa de refresco
+                    Text(
+                        text = "Tasa de refresco",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SonoraTextPrimary,
+                    )
+                    Text(
+                        text = performanceConfig.refreshRateMode.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SonoraTextMuted,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(RefreshRateMode.entries) { mode ->
+                            val selected = performanceConfig.refreshRateMode == mode
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectRefreshRateMode(mode) },
+                                label = { Text(mode.displayName) },
+                                modifier = Modifier.testTag("perf_hz_${mode.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SonoraSurfacePill,
+                                    selectedContainerColor = SonoraIndigoBadge.copy(alpha = 0.42f),
+                                    selectedLabelColor = SonoraTextPrimary,
+                                ),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Perfil de memoria RAM
+                    Text(
+                        text = "Memoria RAM para portadas y ondas",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SonoraTextPrimary,
+                    )
+                    Text(
+                        text = performanceConfig.ramCacheProfile.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SonoraTextMuted,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(RamCacheProfile.entries) { profile ->
+                            val selected = performanceConfig.ramCacheProfile == profile
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectRamCacheProfile(profile) },
+                                label = { Text(profile.displayName) },
+                                modifier = Modifier.testTag("perf_ram_${profile.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SonoraSurfacePill,
+                                    selectedContainerColor = SonoraMintAccent.copy(alpha = 0.25f),
+                                    selectedLabelColor = SonoraMintAccent,
+                                ),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Precarga de portadas al bajar por la lista
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Precarga de portadas en listas",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SonoraTextPrimary,
+                        )
+                        Surface(shape = RoundedCornerShape(10.dp), color = SonoraSurfacePill) {
+                            Text(
+                                text = "${performanceConfig.listPreloadCount} canciones",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SonoraMintAccent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (performanceConfig.listPreloadCount == 0) {
+                            "Desactivada: carga cada portada al aparecer en pantalla"
+                        } else {
+                            "Precarga ${performanceConfig.listPreloadCount} canciones hacia abajo para evitar retrasos al deslizar rápido"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SonoraTextMuted,
+                    )
+                    androidx.compose.material3.Slider(
+                        value = performanceConfig.listPreloadCount.toFloat(),
+                        onValueChange = { onSetListPreloadCount(it.roundToInt().coerceIn(0, 30)) },
+                        valueRange = 0f..30f,
+                        steps = 29,
+                        modifier = Modifier.testTag("perf_preload_slider"),
+                        colors = SliderDefaults.colors(
+                            thumbColor = SonoraMintAccent,
+                            activeTrackColor = SonoraMintAccent,
+                        ),
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    // Detección de tipo de pantalla para bordes RGB
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Tipo de pantalla (bordes RGB)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = SonoraTextPrimary,
+                        )
+                        Surface(shape = RoundedCornerShape(10.dp), color = SonoraIndigoBadge.copy(alpha = 0.22f)) {
+                            Text(
+                                text = detectedScreen,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SonoraMintAccent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(
+                        text = performanceConfig.screenEdgeShape.subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SonoraTextMuted,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ScreenEdgeShape.entries) { shape ->
+                            val selected = performanceConfig.screenEdgeShape == shape
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectScreenEdgeShape(shape) },
+                                label = { Text(shape.displayName) },
+                                modifier = Modifier.testTag("perf_edge_${shape.name.lowercase()}"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = SonoraSurfacePill,
+                                    selectedContainerColor = SonoraIndigoBadge.copy(alpha = 0.42f),
+                                    selectedLabelColor = SonoraTextPrimary,
+                                ),
+                            )
+                        }
                     }
                 }
             }

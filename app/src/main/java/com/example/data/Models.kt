@@ -101,9 +101,42 @@ enum class AnimatedThemeStyle(
     RGB_FULL("RGB Gamer", "Animación RGB en todo el menú de reproducción"),
 }
 
+enum class RefreshRateMode(val displayName: String, val subtitle: String) {
+    AUTO("Automático", "Usa la mejor tasa de tu pantalla (hasta 120 Hz)"),
+    HZ_120("Máximo 120 Hz", "Prioriza la máxima fluidez en cada animación"),
+    HZ_60("Equilibrado 60 Hz", "Ahorra batería y mantiene estabilidad a 60 Hz"),
+}
+
+enum class RamCacheProfile(
+    val displayName: String,
+    val subtitle: String,
+    val memoryPercent: Double,
+    val diskCacheMb: Long,
+    val waveformEntries: Int,
+) {
+    LOW("Bajo (60 Hz)", "12% RAM · menor uso de memoria", 0.12, 48L, 48),
+    BALANCED("Equilibrado", "24% RAM · recomendado para uso diario", 0.24, 96L, 96),
+    HIGH("Alto (120 Hz)", "36% RAM · máxima fluidez en listas grandes", 0.36, 144L, 180),
+}
+
+enum class ScreenEdgeShape(
+    val displayName: String,
+    val subtitle: String,
+    val cornerRadiusDp: Float,
+) {
+    AUTO("Automático", "Detecta el radio real de tu pantalla", 32f),
+    ROUNDED_OLED("OLED redondeado", "Esquinas curvas amplias (40 dp)", 40f),
+    STANDARD("Estándar", "Esquinas medias (22 dp)", 22f),
+    FLAT("Bordes rectos", "Pantalla plana (4 dp)", 4f),
+}
+
 data class PerformanceConfig(
     val gameModeEnabled: Boolean = false,
     val autoOptimizeOnExit: Boolean = true,
+    val refreshRateMode: RefreshRateMode = RefreshRateMode.AUTO,
+    val ramCacheProfile: RamCacheProfile = RamCacheProfile.BALANCED,
+    val listPreloadCount: Int = 10,
+    val screenEdgeShape: ScreenEdgeShape = ScreenEdgeShape.AUTO,
 )
 
 enum class BubbleRingColor(val hex: String, val label: String) {
@@ -127,6 +160,8 @@ data class FloatingBubbleConfig(
     val vinylHole: Boolean = false,
     val ringColor: BubbleRingColor = BubbleRingColor.MINT,
     val usePipFallback: Boolean = false,
+    val rhythmEnabled: Boolean = true,
+    val bassSensitivity: Float = 1.45f,
 )
 
 enum class ReverbPreset(

@@ -27,8 +27,11 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+import androidx.compose.ui.unit.Dp
+
 @Immutable
 data class AudioReactiveSnapshot(
+    val subBass: Float = 0f,
     val bass: Float = 0f,
     val mid: Float = 0f,
     val treble: Float = 0f,
@@ -121,6 +124,7 @@ fun rememberAudioReactiveSnapshot(
         var lastEmitNanos = 0L
         var phase = state.value.phase
         var hue = state.value.hueDeg
+        var sSub = state.value.subBass
         var sBass = state.value.bass
         var sMid = state.value.mid
         var sTreble = state.value.treble
@@ -143,6 +147,7 @@ fun rememberAudioReactiveSnapshot(
                 lastEmitNanos = frameNanos
 
                 val stale = (System.nanoTime() - AudioReactiveEngine.lastUpdateNanos) > 350_000_000L
+                val targetSub = if (isPlaying && !stale) AudioReactiveEngine.subBassLevel else 0f
                 val targetBass = if (isPlaying && !stale) AudioReactiveEngine.bassLevel else 0f
                 val targetMid = if (isPlaying && !stale) AudioReactiveEngine.midLevel else 0f
                 val targetTreble = if (isPlaying && !stale) AudioReactiveEngine.trebleLevel else 0f
@@ -151,24 +156,26 @@ fun rememberAudioReactiveSnapshot(
                 val silent = !isPlaying || stale || AudioReactiveEngine.isSilent
 
                 // Crisp response on kicks & rises, smooth silky fade on drops & silence
-                sBass += (targetBass - sBass) * if (targetBass > sBass) 0.52f else 0.16f
-                sMid += (targetMid - sMid) * if (targetMid > sMid) 0.44f else 0.17f
-                sTreble += (targetTreble - sTreble) * if (targetTreble > sTreble) 0.46f else 0.18f
-                sVol += (targetVol - sVol) * if (targetVol > sVol) 0.46f else 0.14f
-                sBeat += (targetBeat - sBeat) * if (targetBeat > sBeat) 0.64f else 0.18f
+                sSub += (targetSub - sSub) * if (targetSub > sSub) 0.62f else 0.18f
+                sBass += (targetBass - sBass) * if (targetBass > sBass) 0.56f else 0.17f
+                sMid += (targetMid - sMid) * if (targetMid > sMid) 0.46f else 0.17f
+                sTreble += (targetTreble - sTreble) * if (targetTreble > sTreble) 0.48f else 0.18f
+                sVol += (targetVol - sVol) * if (targetVol > sVol) 0.48f else 0.15f
+                sBeat += (targetBeat - sBeat) * if (targetBeat > sBeat) 0.68f else 0.19f
 
-                val energy = (sVol * 0.55f + sBass * 0.45f).coerceIn(0f, 1f)
-                val phaseSpeed = if (silent) 0.5f else (1.25f + energy * 4.4f + sBeat * 1.4f)
+                val energy = (sVol * 0.45f + sBass * 0.30f + sSub * 0.25f).coerceIn(0f, 1f)
+                val phaseSpeed = if (silent) 0.5f else (1.30f + energy * 4.6f + sBeat * 1.6f)
                 phase = (phase + dt * phaseSpeed) % (2f * PI.toFloat() * 10f)
 
                 val hueSpeed = if (style == AnimatedThemeStyle.RGB_FULL) {
-                    if (isPlaying) (24f + energy * 72f + sBeat * 34f) else 10f
+                    if (isPlaying) (26f + energy * 76f + sBeat * 40f) else 10f
                 } else {
                     if (isPlaying) 8f else 0f
                 }
                 hue = (hue + dt * hueSpeed) % 360f
 
                 state.value = AudioReactiveSnapshot(
+                    subBass = sSub.coerceIn(0f, 1f),
                     bass = sBass.coerceIn(0f, 1f),
                     mid = sMid.coerceIn(0f, 1f),
                     treble = sTreble.coerceIn(0f, 1f),
@@ -237,6 +244,7 @@ fun ReactiveThemeBackground(
     style: AnimatedThemeStyle,
     snapshotProvider: () -> AudioReactiveSnapshot,
     modifier: Modifier = Modifier,
+    screenEdgeCornerRadius: Dp = 28.dp,
 ) {
     if (style == AnimatedThemeStyle.NONE) return
 
@@ -447,21 +455,23 @@ fun ReactiveThemeBackground(
                     size = size,
                 )
 
-                // Crisp animated RGB frame border around the entire screen
-                val strokeW = (2.5.dp.toPx() + snap.beat * 2.dp.toPx())
+                // Adaptive animated RGB frame border matching physical screen corners
+                val strokeW = (2.8.dp.toPx() + snap.beat * 2.4.dp.toPx())
+                val cornerPx = screenEdgeCornerRadius.toPx().coerceIn(0f, minOf(w, h) * 0.18f)
                 sweepColors.clear()
                 sweepColors.add(rgb.primary)
                 sweepColors.add(rgb.secondary)
                 sweepColors.add(rgb.tertiary)
                 sweepColors.add(rgb.primary)
-                drawRect(
+                drawRoundRect(
                     brush = Brush.sweepGradient(
                         colors = sweepColors,
                         center = Offset(w * 0.5f, h * 0.5f),
                     ),
                     topLeft = Offset(strokeW / 2f, strokeW / 2f),
                     size = Size(w - strokeW, h - strokeW),
-                    alpha = if (snap.isSilent) 0.22f else (0.40f + energy * 0.50f),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    alpha = if (snap.isSilent) 0.24f else (0.44f + energy * 0.52f).coerceAtMost(0.96f),
                     style = Stroke(width = strokeW),
                 )
             }

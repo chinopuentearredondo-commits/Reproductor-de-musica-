@@ -83,10 +83,11 @@ fun CircularSpinningBubble(
     rhythmReactive: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val activeRhythm = rhythmReactive && config.rhythmEnabled && isPlaying
     val reactiveState = rememberAudioReactiveSnapshot(
-        style = if (rhythmReactive && isPlaying) AnimatedThemeStyle.BASS_PULSE else AnimatedThemeStyle.NONE,
-        isPlaying = isPlaying && rhythmReactive,
-        lowPowerMode = false,
+        style = if (activeRhythm) AnimatedThemeStyle.BASS_PULSE else AnimatedThemeStyle.NONE,
+        isPlaying = activeRhythm,
+        lowPowerMode = !activeRhythm,
     )
     var angle by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(isPlaying, config.spinSpeed) {
@@ -118,9 +119,12 @@ fun CircularSpinningBubble(
         modifier = modifier
             .size(outerSize)
             .graphicsLayer {
-                if (rhythmReactive && isPlaying) {
+                if (activeRhythm) {
                     val snap = reactiveState.value
-                    val scale = if (!snap.isSilent) 1f + snap.beat * 0.075f + snap.bass * 0.025f else 1f
+                    val sens = config.bassSensitivity.coerceIn(0.5f, 2.5f)
+                    val lowEnergy = ((snap.subBass * 0.65f + snap.bass * 0.35f) * sens).coerceIn(0f, 1.35f)
+                    val beatScaled = (snap.beat * sens).coerceIn(0f, 1.25f)
+                    val scale = if (!snap.isSilent) 1f + beatScaled * 0.085f + lowEnergy * 0.055f else 1f
                     scaleX = scale
                     scaleY = scale
                 }
@@ -182,13 +186,16 @@ fun CircularSpinningBubble(
                     style = Stroke(width = borderW.toPx()),
                 )
             }
-            if (rhythmReactive && isPlaying) {
+            if (activeRhythm) {
                 val snap = reactiveState.value
-                if (!snap.isSilent && (snap.beat > 0.04f || snap.bass > 0.1f)) {
+                val sens = config.bassSensitivity.coerceIn(0.5f, 2.5f)
+                val lowEnergy = ((snap.subBass * 0.65f + snap.bass * 0.35f) * sens).coerceIn(0f, 1f)
+                val beatScaled = (snap.beat * sens).coerceIn(0f, 1f)
+                if (!snap.isSilent && (beatScaled > 0.03f || lowEnergy > 0.06f)) {
                     val glowCol = if (config.ringColor != BubbleRingColor.NONE) ringColor else SonoraMintAccent
                     drawCircle(
-                        color = glowCol.copy(alpha = (snap.beat * 0.55f + snap.bass * 0.30f).coerceIn(0f, 0.85f)),
-                        style = Stroke(width = (borderW + (1.5f + snap.beat * 3f).dp).toPx()),
+                        color = glowCol.copy(alpha = (beatScaled * 0.58f + lowEnergy * 0.42f).coerceIn(0f, 0.9f)),
+                        style = Stroke(width = (borderW + (1.5f + beatScaled * 3.4f + lowEnergy * 1.4f).dp).toPx()),
                     )
                 }
             }

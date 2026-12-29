@@ -93,6 +93,7 @@ import com.example.data.EqualizerState
 import com.example.data.ReverbPreset
 import com.example.playback.SonoraEqEngine
 import com.example.ui.theme.SonoraDivider
+import com.example.ui.theme.SonoraMintAccent
 import com.example.ui.theme.SonoraSurfaceCard
 import com.example.ui.theme.SonoraSurfacePill
 import com.example.ui.theme.SonoraSurfacePillBorder
@@ -143,8 +144,15 @@ fun EqualizerScreen(
     onSaveCustomPreset: (String) -> Unit,
     onDeleteCustomPreset: (Int) -> Unit,
     onResetEq: () -> Unit,
+    isPlaying: Boolean = false,
+    rhythmEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
+    val reactiveState = com.example.ui.components.rememberAudioReactiveSnapshot(
+        style = if (rhythmEnabled && isPlaying) com.example.data.AnimatedThemeStyle.NEON_SPECTRUM else com.example.data.AnimatedThemeStyle.NONE,
+        isPlaying = isPlaying && rhythmEnabled,
+        lowPowerMode = false,
+    )
     var activeSubTab by remember { mutableStateOf(EqSubTab.BANDS) }
     var showPresetSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -194,6 +202,7 @@ fun EqualizerScreen(
                             showSaveDialog = true
                         },
                         onResetEq = onResetEq,
+                        reactiveProvider = { reactiveState.value },
                     )
                 }
 
@@ -372,6 +381,7 @@ private fun EqTenBandConsole(
     onOpenPresets: () -> Unit,
     onOpenSaveDialog: () -> Unit,
     onResetEq: () -> Unit,
+    reactiveProvider: () -> com.example.ui.components.AudioReactiveSnapshot = { com.example.ui.components.AudioReactiveSnapshot() },
 ) {
     val activePresetLabel = remember(equalizer.currentPresetIndex, equalizer.presetNames, equalizer.customPresets) {
         when {
@@ -533,9 +543,10 @@ private fun EqTenBandConsole(
             bassPercent = equalizer.bassBoost,
             treblePercent = equalizer.trebleBoost,
             preampDb = equalizer.preampDb,
+            reactiveProvider = reactiveProvider,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(46.dp),
+                .height(54.dp),
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -702,6 +713,10 @@ private fun EqTenBandConsole(
                         active = equalizer.toneEnabled,
                         onPercentChange = onSetBassBoost,
                         onDoubleTapReset = { onSetBassBoost(0) },
+                        energyProvider = {
+                            val s = reactiveProvider()
+                            if (s.isSilent) 0f else (s.subBass * 0.6f + s.bass * 0.4f).coerceIn(0f, 1f)
+                        },
                         modifier = Modifier.testTag("eq_knob_bass"),
                     )
                     RotaryToneKnob(
@@ -710,6 +725,10 @@ private fun EqTenBandConsole(
                         active = equalizer.toneEnabled,
                         onPercentChange = onSetTrebleBoost,
                         onDoubleTapReset = { onSetTrebleBoost(0) },
+                        energyProvider = {
+                            val s = reactiveProvider()
+                            if (s.isSilent) 0f else s.treble.coerceIn(0f, 1f)
+                        },
                         modifier = Modifier.testTag("eq_knob_treble"),
                     )
                 }
@@ -889,12 +908,13 @@ private fun EqResponseCurveBar(
     bassPercent: Int,
     treblePercent: Int,
     preampDb: Float,
+    reactiveProvider: () -> com.example.ui.components.AudioReactiveSnapshot = { com.example.ui.components.AudioReactiveSnapshot() },
     modifier: Modifier = Modifier,
 ) {
     val linePath = remember { Path() }
     val fillPath = remember { Path() }
     val lineColor = remember(eqEnabled, toneEnabled) {
-        if (eqEnabled || toneEnabled) EqNeonGreen else EqNeonGreen.copy(alpha = 0.4f)
+        if (eqEnabled || toneEnabled) EqNeonGreen else EqNeonGreen.copy(alpha = 0.45f)
     }
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -906,6 +926,31 @@ private fun EqResponseCurveBar(
             val w = size.width
             val h = size.height
             val midY = h * 0.5f
+            val snap = reactiveProvider()
+
+            // Live 20-bar real-time spectrum behind the EQ response curve (zero allocation)
+            if (!snap.isSilent) {
+                val barCount = 20
+                val slotW = w / barCount
+                val barW = slotW * 0.56f
+                val corner = CornerRadius(barW / 2f, barW / 2f)
+                for (i in 0 until barCount) {
+                    val fx = i.toFloat() / (barCount - 1)
+                    val bandEnergy = when {
+                        fx < 0.25f -> snap.subBass * 0.65f + snap.bass * 0.35f + snap.beat * 0.25f
+                        fx < 0.65f -> snap.mid * 0.85f + snap.volume * 0.25f
+                        else -> snap.treble * 0.90f + snap.volume * 0.20f
+                    }
+                    val shimmer = 0.78f + 0.22f * kotlin.math.sin(snap.phase * 2.1f + i * 0.9f)
+                    val bh = (h * (bandEnergy * shimmer).coerceIn(0.06f, 0.96f)).coerceAtLeast(3.dp.toPx())
+                    drawRoundRect(
+                        color = EqNeonGreen.copy(alpha = (0.12f + (bandEnergy * 0.26f)).coerceAtMost(0.42f)),
+                        topLeft = Offset(i * slotW + (slotW - barW) * 0.5f, h - bh),
+                        size = Size(barW, bh),
+                        cornerRadius = corner,
+                    )
+                }
+            }
 
             // Center 0dB reference line
             drawLine(
@@ -964,6 +1009,7 @@ private fun RotaryToneKnob(
     active: Boolean,
     onPercentChange: (Int) -> Unit,
     onDoubleTapReset: () -> Unit,
+    energyProvider: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     val latestChange by rememberUpdatedState(onPercentChange)
@@ -1022,6 +1068,14 @@ private fun RotaryToneKnob(
                 val center = Offset(size.width * 0.5f, size.height * 0.5f)
                 val arcSize = Size(radius * 2f + 6.dp.toPx(), radius * 2f + 6.dp.toPx())
                 val arcTopLeft = Offset(center.x - arcSize.width * 0.5f, center.y - arcSize.height * 0.5f)
+                val liveEnergy = energyProvider()
+                if (liveEnergy > 0.04f) {
+                    drawCircle(
+                        color = (if (active) EqNeonGreen else SonoraMintAccent).copy(alpha = (liveEnergy * 0.28f).coerceAtMost(0.32f)),
+                        radius = radius + 4.dp.toPx() + liveEnergy * 5.dp.toPx(),
+                        center = center,
+                    )
+                }
 
                 // Outer background track arc (135° to 405°)
                 drawArc(

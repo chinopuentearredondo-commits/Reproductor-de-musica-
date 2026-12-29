@@ -42,6 +42,8 @@ class PreferencesRepository(private val context: Context) {
         val BUBBLE_VINYL_HOLE = booleanPreferencesKey("bubble_vinyl_hole")
         val BUBBLE_RING_COLOR = stringPreferencesKey("bubble_ring_color")
         val BUBBLE_USE_PIP_FALLBACK = booleanPreferencesKey("bubble_use_pip_fallback")
+        val BUBBLE_RHYTHM_ENABLED = booleanPreferencesKey("bubble_rhythm_enabled")
+        val BUBBLE_BASS_SENSITIVITY = floatPreferencesKey("bubble_bass_sensitivity")
 
         // Theme style
         val APP_THEME_STYLE = stringPreferencesKey("app_theme_style")
@@ -54,9 +56,13 @@ class PreferencesRepository(private val context: Context) {
         val BG_BLUR_DP = floatPreferencesKey("bg_blur_dp")
         val NOW_PLAYING_STYLE = stringPreferencesKey("now_playing_style")
 
-        // Performance / Game Mode keys
+        // Performance / Game Mode / Display keys
         val GAME_MODE_ENABLED = booleanPreferencesKey("game_mode_enabled")
         val AUTO_OPTIMIZE_ON_EXIT = booleanPreferencesKey("auto_optimize_on_exit")
+        val REFRESH_RATE_MODE = stringPreferencesKey("refresh_rate_mode")
+        val RAM_CACHE_PROFILE = stringPreferencesKey("ram_cache_profile")
+        val LIST_PRELOAD_COUNT = intPreferencesKey("list_preload_count")
+        val SCREEN_EDGE_SHAPE = stringPreferencesKey("screen_edge_shape")
 
         // Real-time 10-band DSP Equalizer keys
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
@@ -155,6 +161,8 @@ class PreferencesRepository(private val context: Context) {
                 vinylHole = prefs[Keys.BUBBLE_VINYL_HOLE] ?: false,
                 ringColor = ringColor,
                 usePipFallback = prefs[Keys.BUBBLE_USE_PIP_FALLBACK] ?: false,
+                rhythmEnabled = prefs[Keys.BUBBLE_RHYTHM_ENABLED] ?: true,
+                bassSensitivity = (prefs[Keys.BUBBLE_BASS_SENSITIVITY] ?: 1.45f).coerceIn(0.5f, 2.5f),
             ),
             appThemeStyle = themeStyle,
             animatedThemeStyle = animatedTheme,
@@ -168,6 +176,16 @@ class PreferencesRepository(private val context: Context) {
             performanceConfig = PerformanceConfig(
                 gameModeEnabled = prefs[Keys.GAME_MODE_ENABLED] ?: false,
                 autoOptimizeOnExit = prefs[Keys.AUTO_OPTIMIZE_ON_EXIT] ?: true,
+                refreshRateMode = prefs[Keys.REFRESH_RATE_MODE]?.let { name ->
+                    RefreshRateMode.entries.firstOrNull { it.name == name }
+                } ?: RefreshRateMode.AUTO,
+                ramCacheProfile = prefs[Keys.RAM_CACHE_PROFILE]?.let { name ->
+                    RamCacheProfile.entries.firstOrNull { it.name == name }
+                } ?: RamCacheProfile.BALANCED,
+                listPreloadCount = (prefs[Keys.LIST_PRELOAD_COUNT] ?: 10).coerceIn(0, 30),
+                screenEdgeShape = prefs[Keys.SCREEN_EDGE_SHAPE]?.let { name ->
+                    ScreenEdgeShape.entries.firstOrNull { it.name == name }
+                } ?: ScreenEdgeShape.AUTO,
             ),
             eqConfig = EqualizerConfig(
                 enabled = prefs[Keys.EQ_ENABLED] ?: false,
@@ -245,6 +263,8 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.BUBBLE_VINYL_HOLE] = config.vinylHole
             prefs[Keys.BUBBLE_RING_COLOR] = config.ringColor.name
             prefs[Keys.BUBBLE_USE_PIP_FALLBACK] = config.usePipFallback
+            prefs[Keys.BUBBLE_RHYTHM_ENABLED] = config.rhythmEnabled
+            prefs[Keys.BUBBLE_BASS_SENSITIVITY] = config.bassSensitivity.coerceIn(0.5f, 2.5f)
         }
     }
 
@@ -278,6 +298,10 @@ class PreferencesRepository(private val context: Context) {
         context.sonoraDataStore.edit { prefs ->
             prefs[Keys.GAME_MODE_ENABLED] = config.gameModeEnabled
             prefs[Keys.AUTO_OPTIMIZE_ON_EXIT] = config.autoOptimizeOnExit
+            prefs[Keys.REFRESH_RATE_MODE] = config.refreshRateMode.name
+            prefs[Keys.RAM_CACHE_PROFILE] = config.ramCacheProfile.name
+            prefs[Keys.LIST_PRELOAD_COUNT] = config.listPreloadCount.coerceIn(0, 30)
+            prefs[Keys.SCREEN_EDGE_SHAPE] = config.screenEdgeShape.name
         }
     }
 

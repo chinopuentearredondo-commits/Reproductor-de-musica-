@@ -78,8 +78,10 @@ import com.example.updates.UpdateViewModel
 import com.example.data.NavTab
 import com.example.data.NowPlayingStyle
 import com.example.data.PlaylistIoManager
+import com.example.data.RefreshRateMode
 import com.example.data.TrackLyrics
 import com.example.playback.FloatingBubbleService
+import com.example.playback.WaveformExtractor
 import com.example.ui.MainViewModel
 import com.example.ui.components.DisplaySettingsDialog
 import com.example.ui.components.FloatingBubbleOverlay
@@ -91,6 +93,7 @@ import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.SonoraContextMenuDialog
 import com.example.ui.components.clearCustomBackgroundFiles
+import com.example.ui.components.rememberAdaptiveScreenCornerRadiusDp
 import com.example.ui.components.rememberAudioReactiveSnapshot
 import com.example.ui.components.saveCustomBackgroundImage
 import com.example.ui.screens.AddToPlaylistBottomSheet
@@ -207,6 +210,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(prefs.performanceConfig.refreshRateMode) {
+                    requestPreferredHighRefreshRate(prefs.performanceConfig.refreshRateMode)
+                }
+
+                LaunchedEffect(prefs.performanceConfig.ramCacheProfile) {
+                    sonoraApp.applyRamCacheProfile(prefs.performanceConfig.ramCacheProfile)
+                }
+
                 if (isPip) {
                     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
                     val posMs by viewModel.playbackPositionMs.collectAsStateWithLifecycle()
@@ -238,18 +249,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestPreferredHighRefreshRate() {
+    private fun requestPreferredHighRefreshRate(mode: RefreshRateMode = RefreshRateMode.AUTO) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
         runCatching {
             val displayManager = getSystemService(DisplayManager::class.java) ?: return
             val display = displayManager.getDisplay(Display.DEFAULT_DISPLAY) ?: return
             val currentMode = display.mode ?: return
-            val bestMode = display.supportedModes
+            val sameResModes = display.supportedModes
                 .filter { it.physicalWidth == currentMode.physicalWidth && it.physicalHeight == currentMode.physicalHeight }
-                .maxByOrNull { it.refreshRate }
-            if (bestMode != null && bestMode.refreshRate > currentMode.refreshRate) {
+            val targetMode = when (mode) {
+                RefreshRateMode.HZ_60 -> sameResModes.minByOrNull { kotlin.math.abs(it.refreshRate - 60f) }
+                RefreshRateMode.AUTO, RefreshRateMode.HZ_120 -> sameResModes.maxByOrNull { it.refreshRate }
+            }
+            if (targetMode != null && targetMode.modeId != window.attributes.preferredDisplayModeId) {
                 val params = window.attributes
-                params.preferredDisplayModeId = bestMode.modeId
+                params.preferredDisplayModeId = targetMode.modeId
                 window.attributes = params
             }
         }
@@ -656,17 +670,47 @@ private fun SonoraMainRoot(
 
     // Customizable background (theme gradient, preset wallpaper, or user gallery photo) + subtle rhythm layer
     val isLowPowerMode = prefs.performanceConfig.gameModeEnabled
+    val screenCornerDp = rememberAdaptiveScreenCornerRadiusDp(prefs.performanceConfig.screenEdgeShape)
     val mainEffectiveTheme = if (isLowPowerMode) AnimatedThemeStyle.NONE else prefs.animatedThemeStyle
     val mainReactiveState = rememberAudioReactiveSnapshot(
         style = mainEffectiveTheme,
         isPlaying = playback.isPlaying && !isLowPowerMode,
         lowPowerMode = isLowPowerMode,
     )
+
+    // Pre-extract waveforms for adjacent queue tracks in the background so switching tracks feels instant
+    LaunchedEffect(playback.currentTrack?.id, playback.currentIndex, isLowPowerMode) {
+        if (isLowPowerMode || playback.queue.isEmpty() || playback.currentIndex !in playback.queue.indices) {
+            return@LaunchedEffect
+        }
+        val neighbors = listOfNotNull(
+            playback.queue.getOrNull(playback.currentIndex + 1),
+            playback.queue.getOrNull(playback.currentIndex - 1),
+        )
+        neighbors.forEach { neighbor ->
+            val dur = neighbor.durationMs.coerceAtLeast(1L)
+            if (WaveformExtractor.peekMemoryCache(neighbor.id, neighbor.contentUri, dur, neighbor.fileSizeBytes) == null) {
+                runCatching {
+                    WaveformExtractor.extractWaveform(
+                        context = context,
+                        trackId = neighbor.id,
+                        contentUri = neighbor.contentUri,
+                        durationMs = dur,
+                        fileSizeBytes = neighbor.fileSizeBytes,
+                        formatHint = neighbor.format,
+                        mimeTypeHint = neighbor.mimeType,
+                    )
+                }
+            }
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         SonoraBackgroundLayer(config = prefs.backgroundConfig, lowPowerMode = isLowPowerMode)
         ReactiveThemeBackground(
             style = mainEffectiveTheme,
             snapshotProvider = { mainReactiveState.value },
+            screenEdgeCornerRadius = screenCornerDp,
             modifier = Modifier.alpha(0.48f),
         )
 
@@ -756,6 +800,7 @@ private fun SonoraMainRoot(
                                 onCreateDemoTracks = { viewModel.createDemoTracks() },
                                 onOpenSettings = { viewModel.selectTab(NavTab.SETTINGS) },
                                 onChangeListLayoutMode = { viewModel.setListLayoutMode(it) },
+                                preloadCount = prefs.performanceConfig.listPreloadCount,
                             )
                         }
 
@@ -786,6 +831,8 @@ private fun SonoraMainRoot(
                                     viewModel.showMessage("Preajuste eliminado")
                                 },
                                 onResetEq = { viewModel.playbackController.resetEqualizer() },
+                                isPlaying = playback.isPlaying && !isLowPowerMode,
+                                rhythmEnabled = !isLowPowerMode,
                             )
                         }
                         // Former ControlStudioScreen items moved into NavTab.SETTINGS below
@@ -804,6 +851,7 @@ private fun SonoraMainRoot(
                                     viewModel.playTrackFromList(searchResults, track)
                                 },
                                 onChangeListLayoutMode = { viewModel.setListLayoutMode(it) },
+                                preloadCount = prefs.performanceConfig.listPreloadCount,
                             )
                         }
 
@@ -844,6 +892,7 @@ private fun SonoraMainRoot(
                                     exportM3uLauncher.launch("${PlaylistIoManager.sanitizeFileName(pl.name)}.m3u8")
                                 },
                                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
+                                preloadCount = prefs.performanceConfig.listPreloadCount,
                             )
                         }
 
@@ -938,6 +987,10 @@ private fun SonoraMainRoot(
                                         onOpenMostPlayed = { viewModel.openMostPlayedSongs() },
                                         onToggleGameMode = { viewModel.setGameModeEnabled(it) },
                                         onToggleAutoOptimizeOnExit = { viewModel.setAutoOptimizeOnExit(it) },
+                                        onSelectRefreshRateMode = { viewModel.setRefreshRateMode(it) },
+                                        onSelectRamCacheProfile = { viewModel.setRamCacheProfile(it) },
+                                        onSetListPreloadCount = { viewModel.setListPreloadCount(it) },
+                                        onSelectScreenEdgeShape = { viewModel.setScreenEdgeShape(it) },
                                         onOpenAppBatterySettings = {
                                             onSuppressAutoBubble()
                                             val intent = Intent(
@@ -1055,6 +1108,7 @@ private fun SonoraMainRoot(
                     animatedThemeStyle = prefs.animatedThemeStyle,
                     selectedTab = selectedTab,
                     lowPowerMode = isLowPowerMode,
+                    screenEdgeCornerRadius = screenCornerDp,
                     onSelectTab = { tab ->
                         viewModel.playbackController.setInAppBubbleVisible(false)
                         viewModel.selectTab(tab)
@@ -1101,6 +1155,7 @@ private fun SonoraMainRoot(
                     backgroundConfig = prefs.backgroundConfig,
                     animatedThemeStyle = prefs.animatedThemeStyle,
                     lowPowerMode = isLowPowerMode,
+                    screenEdgeCornerRadius = screenCornerDp,
                     onClose = { viewModel.playbackController.setNowPlayingOpen(false) },
                     onToggleStyle = { viewModel.toggleNowPlayingStyle() },
                     onOpenSettings = { viewModel.updateDialogs { it.copy(showSettingsSheet = true) } },

@@ -15,7 +15,14 @@ import com.example.playback.PlaybackController
 import com.example.ui.components.TrackArtKeyer
 import com.example.ui.components.TrackArtworkFetcher
 
+import coil.Coil
+import com.example.data.RamCacheProfile
+import com.example.playback.WaveformExtractor
+
 class SonoraApp : Application(), ImageLoaderFactory {
+    @Volatile
+    private var activeCacheProfile: RamCacheProfile = RamCacheProfile.BALANCED
+
     val database: SonoraDatabase by lazy { SonoraDatabase.getInstance(this) }
     val preferences: PreferencesRepository by lazy { PreferencesRepository(this) }
     val scanner: AudioScanner by lazy { AudioScanner(this) }
@@ -37,7 +44,7 @@ class SonoraApp : Application(), ImageLoaderFactory {
         )
     }
 
-    override fun newImageLoader(): ImageLoader {
+    private fun buildImageLoader(profile: RamCacheProfile): ImageLoader {
         return ImageLoader.Builder(this)
             .components {
                 add(TrackArtKeyer())
@@ -45,14 +52,14 @@ class SonoraApp : Application(), ImageLoaderFactory {
             }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    // Balanced 20% cache for smooth fast scrolling & pinch-to-zoom without GC thrashing
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(profile.memoryPercent)
+                    .strongReferencesEnabled(true)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(64L * 1024L * 1024L) // 64 MB cap
+                    .maxSizeBytes(profile.diskCacheMb * 1024L * 1024L)
                     .build()
             }
             .allowHardware(true)
@@ -62,14 +69,32 @@ class SonoraApp : Application(), ImageLoaderFactory {
             .build()
     }
 
+    override fun newImageLoader(): ImageLoader = buildImageLoader(activeCacheProfile)
+
+    fun applyRamCacheProfile(profile: RamCacheProfile) {
+        if (profile == activeCacheProfile) return
+        activeCacheProfile = profile
+        WaveformExtractor.resizeMemoryCache(profile.waveformEntries)
+        runCatching {
+            Coil.setImageLoader(buildImageLoader(profile))
+        }
+    }
+
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // Free image memory immediately whenever Android signals memory pressure (e.g., launching a game)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
-        ) {
-            runCatching {
-                coil.Coil.imageLoader(this).memoryCache?.clear()
+        // Only trim aggressively when app is hidden or system is critically low;
+        // never wipe artwork mid-scroll on moderate background notices.
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> {
+                runCatching { Coil.imageLoader(this).memoryCache?.clear() }
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                runCatching {
+                    val cache = Coil.imageLoader(this).memoryCache ?: return
+                    cache.trimMemory(level)
+                }
             }
         }
     }
@@ -78,7 +103,7 @@ class SonoraApp : Application(), ImageLoaderFactory {
     override fun onLowMemory() {
         super.onLowMemory()
         runCatching {
-            coil.Coil.imageLoader(this).memoryCache?.clear()
+            Coil.imageLoader(this).memoryCache?.clear()
         }
     }
 }

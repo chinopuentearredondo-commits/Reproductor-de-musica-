@@ -57,6 +57,7 @@ fun SearchScreen(
     onSelectFormat: (String) -> Unit,
     onTrackClick: (AudioTrack) -> Unit,
     onChangeListLayoutMode: (TrackListLayoutMode) -> Unit = {},
+    preloadCount: Int = 10,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxSize()) {
@@ -142,6 +143,7 @@ fun SearchScreen(
             displayOptions = displayOptions,
             onChangeLayoutMode = onChangeListLayoutMode,
             onTrackClick = onTrackClick,
+            preloadCount = preloadCount,
             contentPadding = PaddingValues(bottom = 150.dp),
             modifier = Modifier
                 .fillMaxWidth()

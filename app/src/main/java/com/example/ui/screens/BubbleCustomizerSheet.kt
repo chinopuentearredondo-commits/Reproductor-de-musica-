@@ -163,7 +163,7 @@ fun BubbleCustomizerBottomSheet(
                         isPlaying = true, // always animate live inside preview
                         progress = if (progress > 0f) progress else 0.65f,
                         config = config,
-                        rhythmReactive = rhythmReactive,
+                        rhythmReactive = rhythmReactive && config.rhythmEnabled,
                     )
                 }
             }
@@ -296,6 +296,30 @@ fun BubbleCustomizerBottomSheet(
             Spacer(modifier = Modifier.height(10.dp))
 
             // 6. Toggles
+            BubbleSwitchRow(
+                title = "Ritmo en la burbuja",
+                subtitle = "Pulso y brillo al compás de la música (se pausa en Modo Juego)",
+                checked = config.rhythmEnabled,
+                onCheckedChange = { v -> onUpdateConfig { it.copy(rhythmEnabled = v) } },
+                tag = "bubble_rhythm_switch",
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            SliderRowHeader(
+                label = "Sensibilidad de graves (burbuja)",
+                valueText = String.format("%.2fx", config.bassSensitivity),
+            )
+            Slider(
+                value = config.bassSensitivity,
+                onValueChange = { v -> onUpdateConfig { it.copy(bassSensitivity = v.coerceIn(0.5f, 2.5f)) } },
+                valueRange = 0.5f..2.5f,
+                enabled = config.rhythmEnabled,
+                colors = SliderDefaults.colors(
+                    thumbColor = SonoraMintAccent,
+                    activeTrackColor = SonoraMintAccent,
+                ),
+                modifier = Modifier.testTag("bubble_bass_sensitivity_slider"),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
             BubbleSwitchRow(
                 title = "Bloquear posición (que no se mueva)",
                 subtitle = "Evita mover la burbuja por accidente",

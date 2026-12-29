@@ -1,8 +1,14 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -45,6 +51,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,10 +59,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.Coil
+import coil.request.ImageRequest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.data.AudioTrack
 import com.example.data.ListDisplayOptions
 import com.example.data.ThumbnailStyle
@@ -93,27 +104,22 @@ fun PinchableTrackList(
     showRankNumbers: Boolean = false,
     showPlayCount: Boolean = false,
     onRemoveClick: ((AudioTrack) -> Unit)? = null,
+    preloadCount: Int = 10,
     contentPadding: PaddingValues = PaddingValues(top = 4.dp, bottom = 150.dp),
 ) {
+    val context = LocalContext.current
     val mode = displayOptions.listLayoutMode
     val latestMode by rememberUpdatedState(mode)
     val latestOnChange by rememberUpdatedState(onChangeLayoutMode)
 
     var badgeText by remember { mutableStateOf<String?>(null) }
     var badgeNonce by remember { mutableStateOf(0) }
+    var lastZoomIn by remember { mutableStateOf(true) }
 
     LaunchedEffect(badgeNonce) {
         if (badgeNonce > 0) {
             delay(1_250L)
             badgeText = null
-        }
-    }
-
-    val chunkedTracks = remember(tracks, mode) {
-        when (mode) {
-            TrackListLayoutMode.GRID_2 -> tracks.chunked(2)
-            TrackListLayoutMode.GRID_3 -> tracks.chunked(3)
-            else -> emptyList()
         }
     }
 
@@ -145,6 +151,41 @@ fun PinchableTrackList(
         }
     }
 
+    // Proactive cover art prefetching ahead of the viewport (configurable count, default 10)
+    LaunchedEffect(tracks, mode, preloadCount) {
+        if (preloadCount <= 0 || tracks.isEmpty()) return@LaunchedEffect
+        val imageLoader = Coil.imageLoader(context)
+        val bucketPx = when (mode) {
+            TrackListLayoutMode.GRID_2, TrackListLayoutMode.GRID_3 -> 360
+            TrackListLayoutMode.NORMAL -> 160
+            TrackListLayoutMode.COMPACT -> return@LaunchedEffect
+        }
+        val cols = when (mode) {
+            TrackListLayoutMode.GRID_2 -> 2
+            TrackListLayoutMode.GRID_3 -> 3
+            else -> 1
+        }
+        snapshotFlow {
+            val info = listState.layoutInfo.visibleItemsInfo
+            val firstRow = info.firstOrNull()?.index ?: 0
+            val lastRow = info.lastOrNull()?.index ?: 0
+            firstRow to lastRow
+        }
+            .distinctUntilChanged()
+            .collect { (firstRow, lastRow) ->
+                val startTrack = ((firstRow * cols) - 3).coerceAtLeast(0)
+                val endTrack = (((lastRow + 1) * cols) + preloadCount).coerceAtMost(tracks.lastIndex)
+                for (i in startTrack..endTrack) {
+                    val t = tracks[i]
+                    val req = ImageRequest.Builder(context)
+                        .data(TrackArtModel(t.id, t.contentUri, t.albumArtUri))
+                        .size(bucketPx)
+                        .build()
+                    imageLoader.enqueue(req)
+                }
+            }
+    }
+
     Box(
         modifier = modifier
             .pointerInput(Unit) {
@@ -166,6 +207,7 @@ fun PinchableTrackList(
                                     accumulatedZoom >= 1.24f -> {
                                         val next = latestMode.step(zoomIn = true)
                                         if (next != latestMode) {
+                                            lastZoomIn = true
                                             latestOnChange(next)
                                             badgeText = next.displayName
                                             badgeNonce++
@@ -176,6 +218,7 @@ fun PinchableTrackList(
                                     accumulatedZoom <= 0.80f -> {
                                         val next = latestMode.step(zoomIn = false)
                                         if (next != latestMode) {
+                                            lastZoomIn = false
                                             latestOnChange(next)
                                             badgeText = next.displayName
                                             badgeNonce++
@@ -197,25 +240,44 @@ fun PinchableTrackList(
             }
             .testTag("pinchable_track_list"),
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = contentPadding,
-        ) {
-            when (mode) {
-                TrackListLayoutMode.GRID_2 -> {
-                    items(
-                        count = chunkedTracks.size,
-                        key = { rowIdx -> "g2_${chunkedTracks[rowIdx].first().id}" },
-                        contentType = { "grid2_row" },
-                    ) { rowIdx ->
-                        val rowItems = chunkedTracks[rowIdx]
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
+        AnimatedContent(
+            targetState = mode,
+            transitionSpec = {
+                val enterScale = if (lastZoomIn) 0.93f else 1.05f
+                val exitScale = if (lastZoomIn) 1.05f else 0.93f
+                (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = enterScale, animationSpec = tween(210, easing = FastOutSlowInEasing))) togetherWith
+                    (fadeOut(tween(120, easing = FastOutSlowInEasing)) +
+                        scaleOut(targetScale = exitScale, animationSpec = tween(140, easing = FastOutSlowInEasing)))
+            },
+            label = "list_layout_mode_transition",
+        ) { targetMode ->
+            val chunkedTracks = remember(tracks, targetMode) {
+                when (targetMode) {
+                    TrackListLayoutMode.GRID_2 -> tracks.chunked(2)
+                    TrackListLayoutMode.GRID_3 -> tracks.chunked(3)
+                    else -> emptyList()
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = contentPadding,
+            ) {
+                when (targetMode) {
+                    TrackListLayoutMode.GRID_2 -> {
+                        items(
+                            count = chunkedTracks.size,
+                            key = { rowIdx -> "g2_${chunkedTracks[rowIdx].first().id}" },
+                            contentType = { "grid2_row" },
+                        ) { rowIdx ->
+                            val rowItems = chunkedTracks[rowIdx]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
                             rowItems.forEach { track ->
                                 TrackGridCard(
                                     track = track,
@@ -312,6 +374,7 @@ fun PinchableTrackList(
                     }
                 }
             }
+        }
         }
 
         // Transient pill feedback showing active view mode on pinch

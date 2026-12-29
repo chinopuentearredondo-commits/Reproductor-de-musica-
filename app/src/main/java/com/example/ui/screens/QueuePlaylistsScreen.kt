@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
@@ -37,13 +38,24 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.Coil
+import coil.request.ImageRequest
+import com.example.ui.components.TrackArtModel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.example.R
 import com.example.data.AudioTrack
 import com.example.data.ListDisplayOptions
@@ -81,9 +93,63 @@ fun QueuePlaylistsScreen(
     onExportPlaylistJson: (PlaylistSummary) -> Unit,
     onExportPlaylistM3u: (PlaylistSummary) -> Unit,
     onDeletePlaylist: (Long) -> Unit,
+    preloadCount: Int = 10,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val listState = rememberLazyListState()
+    var initialScrollDoneForId by remember { mutableStateOf<String?>(null) }
+    val queueStartOffset = 4 + playlists.size
+
+    // Auto-scroll Queue directly to the active track on open and whenever the track changes
+    LaunchedEffect(playback.currentTrack?.id, playback.currentIndex, playback.queue.size, playlists.size) {
+        val trackId = playback.currentTrack?.id ?: return@LaunchedEffect
+        if (playback.queue.isEmpty() || playback.currentIndex !in playback.queue.indices) return@LaunchedEffect
+        val targetRow = queueStartOffset + playback.currentIndex
+        val alreadyVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetRow }
+        if (initialScrollDoneForId == null) {
+            initialScrollDoneForId = trackId
+            if (!alreadyVisible) {
+                runCatching { listState.scrollToItem(targetRow) }
+            }
+        } else if (initialScrollDoneForId != trackId) {
+            initialScrollDoneForId = trackId
+            if (!alreadyVisible) {
+                runCatching { listState.animateScrollToItem(targetRow) }
+            }
+        }
+    }
+
+    // Prefetch upcoming queue covers smoothly while scrolling
+    LaunchedEffect(playback.queue, playlists.size, preloadCount) {
+        if (preloadCount <= 0 || playback.queue.isEmpty()) return@LaunchedEffect
+        val imageLoader = Coil.imageLoader(context)
+        snapshotFlow {
+            val info = listState.layoutInfo.visibleItemsInfo
+            val firstRow = info.firstOrNull()?.index ?: 0
+            val lastRow = info.lastOrNull()?.index ?: 0
+            firstRow to lastRow
+        }
+            .distinctUntilChanged()
+            .collect { (firstRow, lastRow) ->
+                val qStart = (firstRow - queueStartOffset - 2).coerceAtLeast(0)
+                val qEnd = (lastRow - queueStartOffset + preloadCount).coerceAtMost(playback.queue.lastIndex)
+                if (qStart <= qEnd) {
+                    for (i in qStart..qEnd) {
+                        val t = playback.queue[i]
+                        imageLoader.enqueue(
+                            ImageRequest.Builder(context)
+                                .data(TrackArtModel(t.id, t.contentUri, t.albumArtUri))
+                                .size(160)
+                                .build(),
+                        )
+                    }
+                }
+            }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 150.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),

@@ -87,6 +87,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
@@ -126,6 +127,7 @@ fun NowPlayingScreen(
     backgroundConfig: BackgroundConfig = BackgroundConfig(),
     animatedThemeStyle: AnimatedThemeStyle = AnimatedThemeStyle.BASS_PULSE,
     lowPowerMode: Boolean = false,
+    screenEdgeCornerRadius: Dp = 28.dp,
     onClose: () -> Unit,
     onToggleStyle: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
@@ -195,6 +197,7 @@ fun NowPlayingScreen(
         ReactiveThemeBackground(
             style = effectiveThemeStyle,
             snapshotProvider = { reactiveState.value },
+            screenEdgeCornerRadius = screenEdgeCornerRadius,
         )
 
         BoxWithConstraints(

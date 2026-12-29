@@ -97,11 +97,15 @@ class FloatingBubbleService : Service() {
                 currentAngle = (currentAngle + degPerMs * dt) % 360f
                 bubble.setSpinAngle(currentAngle)
             }
-            // Music-reactive pulsing glow (automatically disabled in Game Mode to save resources!)
-            if (!isGameMode) {
+            // Music-reactive pulsing glow (disabled in Game Mode or when user turns off bubble rhythm)
+            if (!isGameMode && currentConfig.rhythmEnabled) {
                 val stale = (System.nanoTime() - AudioReactiveEngine.lastUpdateNanos) > 400_000_000L
                 if (!stale && !AudioReactiveEngine.isSilent) {
-                    bubble.setRhythmEnergy(AudioReactiveEngine.bassLevel, AudioReactiveEngine.beatPulse)
+                    val sens = currentConfig.bassSensitivity.coerceIn(0.5f, 2.5f)
+                    val weightedLow = ((AudioReactiveEngine.subBassLevel * 0.65f + AudioReactiveEngine.bassLevel * 0.35f) * sens)
+                        .coerceIn(0f, 1f)
+                    val weightedBeat = (AudioReactiveEngine.beatPulse * sens).coerceIn(0f, 1f)
+                    bubble.setRhythmEnergy(weightedLow, weightedBeat)
                 } else {
                     bubble.setRhythmEnergy(0f, 0f)
                 }
