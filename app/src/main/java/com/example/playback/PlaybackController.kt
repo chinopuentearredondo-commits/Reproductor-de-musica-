@@ -866,11 +866,23 @@ class PlaybackController(
     }
 
     private fun AudioTrack.toMediaItem(): MediaItem {
+        val artworkProxyUri = Uri.Builder()
+            .scheme(ARTWORK_PROXY_SCHEME)
+            .authority(ARTWORK_PROXY_AUTHORITY)
+            .appendQueryParameter("id", id)
+            .appendQueryParameter("trackUri", contentUri)
+            .apply {
+                if (!albumArtUri.isNullOrBlank()) {
+                    appendQueryParameter("albumUri", albumArtUri)
+                }
+            }
+            .build()
+
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setAlbumTitle(album)
-            .setArtworkUri(albumArtUri?.let { Uri.parse(it) })
+            .setArtworkUri(artworkProxyUri)
             .build()
 
         return MediaItem.Builder()
@@ -878,5 +890,10 @@ class PlaybackController(
             .setUri(Uri.parse(contentUri))
             .setMediaMetadata(metadata)
             .build()
+    }
+
+    companion object {
+        const val ARTWORK_PROXY_SCHEME = "sonora-art"
+        const val ARTWORK_PROXY_AUTHORITY = "track"
     }
 }

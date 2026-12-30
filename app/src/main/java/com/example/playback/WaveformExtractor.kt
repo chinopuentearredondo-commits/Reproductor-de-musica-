@@ -46,7 +46,7 @@ data class WaveformResult(
  * for scoped-storage / MIUI URIs, plus a compact ~200-byte binary disk cache.
  */
 object WaveformExtractor {
-    private const val CACHE_VERSION: Byte = 6
+    private const val CACHE_VERSION: Byte = 7
     private const val CACHE_DIR_NAME = "waveforms"
     const val DEFAULT_BUCKETS = 300
     private const val MAX_SEQUENTIAL_DURATION_US = 30_000_000L // Very short clips always decode sequentially
@@ -659,18 +659,36 @@ object WaveformExtractor {
                 if (populated[i]) {
                     if (lastIdx >= 0 && i - lastIdx > 1) {
                         val gap = i - lastIdx
-                        if (gap <= MAX_GAP_INTERPOLATE) {
-                            val startVal = raw[lastIdx]
-                            val endVal = raw[i]
-                            val span = gap.toFloat()
-                            for (j in (lastIdx + 1) until i) {
-                                val t = (j - lastIdx) / span
-                                raw[j] = startVal + (endVal - startVal) * t
-                                populated[j] = true
-                            }
+                        val startVal = raw[lastIdx]
+                        val endVal = raw[i]
+                        val span = gap.toFloat()
+                        for (j in (lastIdx + 1) until i) {
+                            val t = (j - lastIdx) / span
+                            raw[j] = startVal + (endVal - startVal) * t
+                            populated[j] = true
                         }
                     }
                     lastIdx = i
+                }
+            }
+            // Gently extend leading and trailing edges so no dead gaps appear at start/end
+            val firstPop = populated.indexOfFirst { it }
+            if (firstPop > 0) {
+                val edgeVal = raw[firstPop] * 0.55f
+                for (i in 0 until firstPop) {
+                    val t = (i + 1).toFloat() / (firstPop + 1).toFloat()
+                    raw[i] = edgeVal * (0.45f + 0.55f * t)
+                    populated[i] = true
+                }
+            }
+            val lastPop = populated.indexOfLast { it }
+            if (lastPop in 0 until (bucketCount - 1)) {
+                val edgeVal = raw[lastPop] * 0.55f
+                val tailLen = (bucketCount - 1 - lastPop).toFloat()
+                for (i in (lastPop + 1) until bucketCount) {
+                    val t = 1f - ((i - lastPop).toFloat() / tailLen)
+                    raw[i] = edgeVal * (0.45f + 0.55f * t)
+                    populated[i] = true
                 }
             }
         }
@@ -689,9 +707,9 @@ object WaveformExtractor {
         }
         populatedVals.sort()
         val p98Index = ceil((populatedVals.size - 1) * 0.98).toInt().coerceIn(0, populatedVals.lastIndex)
-        val p20Index = ((populatedVals.size - 1) * 0.20).toInt().coerceIn(0, populatedVals.lastIndex)
-        val peak = max(populatedVals[p98Index], populatedVals[populatedVals.lastIndex] * 0.85f).coerceAtLeast(0.008f)
-        val floor = min(populatedVals[p20Index] * 0.72f, peak * 0.24f)
+        val p10Index = ((populatedVals.size - 1) * 0.10).toInt().coerceIn(0, populatedVals.lastIndex)
+        val peak = max(populatedVals[p98Index], populatedVals[populatedVals.lastIndex] * 0.88f).coerceAtLeast(0.008f)
+        val floor = min(populatedVals[p10Index] * 0.40f, peak * 0.12f)
         val span = (peak - floor).coerceAtLeast(0.005f)
 
         val normalized = FloatArray(bucketCount)
@@ -700,16 +718,25 @@ object WaveformExtractor {
                 normalized[i] = 0f
                 continue
             }
-            val rel = ((raw[i] - floor) / span).coerceIn(0f, 1.05f)
-            // High contrast curve (1.85) preserves sharp musical dynamics even on compressed tracks
-            val value = if (rel < 0.025f) {
-                0.03f
-            } else {
-                rel.coerceIn(0f, 1f).pow(1.85f)
-            }
-            normalized[i] = value.coerceIn(0.03f, 1.0f)
+            val rel = ((raw[i] - floor) / span).coerceIn(0f, 1.0f)
+            // Balanced Neon Spectrum-friendly curve prevents loud drops from crushing beats into flat dots
+            val curved = rel.pow(1.08f)
+            normalized[i] = (0.14f + curved * 0.86f).coerceIn(0.14f, 1.0f)
         }
-        return normalized
+
+        // Light 3-tap smoothing pass eliminates jagged spike-to-dot discontinuities
+        val smoothed = FloatArray(bucketCount)
+        for (i in 0 until bucketCount) {
+            val c = normalized[i]
+            if (c <= 0.005f) {
+                smoothed[i] = 0f
+                continue
+            }
+            val l = if (i > 0 && normalized[i - 1] > 0.005f) normalized[i - 1] else c
+            val r = if (i < bucketCount - 1 && normalized[i + 1] > 0.005f) normalized[i + 1] else c
+            smoothed[i] = (l * 0.18f + c * 0.64f + r * 0.18f).coerceIn(0.14f, 1.0f)
+        }
+        return smoothed
     }
 
     private fun findAudioTrackIndex(extractor: MediaExtractor): Int {

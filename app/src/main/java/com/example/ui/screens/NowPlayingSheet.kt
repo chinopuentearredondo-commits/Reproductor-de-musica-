@@ -1,12 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -99,11 +94,14 @@ import com.example.data.PlaybackUiState
 import com.example.data.RepeatModeState
 import com.example.data.ThumbnailStyle
 import com.example.ui.components.AlbumArtThumbnail
+import com.example.ui.components.AudioReactiveSnapshot
 import com.example.ui.components.ReactiveThemeBackground
+import com.example.ui.components.RgbMenuPalette
 import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.buildRgbMenuPalette
 import com.example.ui.components.formatDurationMs
 import com.example.ui.components.formatListeningHuman
+import com.example.ui.components.neonSpectrumBarLevel
 import com.example.ui.components.rememberAudioReactiveSnapshot
 import com.example.ui.components.rememberThrottledReactiveSnapshot
 import kotlinx.coroutines.launch
@@ -161,6 +159,15 @@ fun NowPlayingScreen(
         isPlaying = playback.isPlaying && !lowPowerMode,
         lowPowerMode = lowPowerMode,
     )
+    val waveReactiveState = if (effectiveThemeStyle != AnimatedThemeStyle.NONE) {
+        reactiveState
+    } else {
+        rememberAudioReactiveSnapshot(
+            style = if (playback.isPlaying && !lowPowerMode) AnimatedThemeStyle.NEON_SPECTRUM else AnimatedThemeStyle.NONE,
+            isPlaying = playback.isPlaying && !lowPowerMode,
+            lowPowerMode = lowPowerMode,
+        )
+    }
     val uiReactiveState = rememberThrottledReactiveSnapshot(
         source = reactiveState,
         style = effectiveThemeStyle,
@@ -548,8 +555,13 @@ fun NowPlayingScreen(
 
             Spacer(modifier = Modifier.height(if (isCompactWindow) 4.dp else 12.dp))
 
-            // Animated Ambient Waveform Bar
-            NowPlayingWaveStrip(isPlaying = playback.isPlaying && !lowPowerMode)
+            // Mirrored Neon Spectrum Waveform Strip (synced to live audio bands)
+            NowPlayingWaveStrip(
+                isPlaying = playback.isPlaying && !lowPowerMode,
+                lowPowerMode = lowPowerMode,
+                rgbPalette = rgb,
+                reactiveSnapProvider = { waveReactiveState.value },
+            )
 
             Spacer(modifier = Modifier.height(if (isCompactWindow) 4.dp else 8.dp))
 
@@ -751,79 +763,92 @@ private fun ClassicSeekSection(
 }
 
 @Composable
-private fun NowPlayingWaveStrip(isPlaying: Boolean) {
-    if (isPlaying) {
-        PlayingNowPlayingWaveStrip()
-    } else {
-        val baseFactors = remember {
-            FloatArray(24) { i -> ((i * 37) % 100) / 100f }
-        }
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp)
-                .padding(horizontal = 16.dp),
-        ) {
-            val count = 24
-            val barW = 3.dp.toPx()
-            val minH = 3.dp.toPx()
-            val maxH = 18.dp.toPx().coerceAtMost(size.height)
-            val centerY = size.height / 2f
-            val corner = CornerRadius(barW / 2f, barW / 2f)
-            val step = (size.width - barW) / (count - 1)
-            for (i in 0 until count) {
-                val bh = (maxH * (0.2f + baseFactors[i] * 0.25f)).coerceAtLeast(minH)
-                drawRoundRect(
-                    color = SonoraSurfacePill,
-                    topLeft = Offset(i * step, centerY - bh / 2f),
-                    size = Size(barW, bh),
-                    cornerRadius = corner,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayingNowPlayingWaveStrip() {
-    val infinite = rememberInfiniteTransition(label = "wave")
-    val phaseState = infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-        label = "p",
-    )
-    val barColor = remember { SonoraMintAccent.copy(alpha = 0.65f) }
+private fun NowPlayingWaveStrip(
+    isPlaying: Boolean,
+    lowPowerMode: Boolean,
+    rgbPalette: RgbMenuPalette,
+    reactiveSnapProvider: () -> AudioReactiveSnapshot,
+) {
     val baseFactors = remember {
-        FloatArray(24) { i -> ((i * 37) % 100) / 100f }
+        FloatArray(32) { i ->
+            val center = 15.5f
+            val dist = abs(i - center) / center
+            (0.28f - dist * 0.10f).coerceIn(0.14f, 0.28f)
+        }
     }
+    val activePrimary = if (rgbPalette.isActive) rgbPalette.primary else SonoraMintAccent
+    val activeSecondary = if (rgbPalette.isActive) rgbPalette.secondary else SonoraIndigoBadge
+    val activeTertiary = if (rgbPalette.isActive) rgbPalette.tertiary else SonoraMintAccent
 
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
-            .height(22.dp)
-            .padding(horizontal = 16.dp),
+            .height(28.dp)
+            .padding(horizontal = 14.dp),
     ) {
-        val count = 24
-        val barW = 3.dp.toPx()
-        val minH = 3.dp.toPx()
-        val maxH = 18.dp.toPx().coerceAtMost(size.height)
+        val count = 32
+        val slotW = size.width / count
+        val barW = (slotW * 0.56f).coerceIn(2.6.dp.toPx(), 4.8.dp.toPx())
+        val minH = 5.dp.toPx()
+        val maxH = (size.height - 4.dp.toPx()).coerceAtLeast(minH)
         val centerY = size.height / 2f
-        val corner = CornerRadius(barW / 2f, barW / 2f)
-        val step = (size.width - barW) / (count - 1)
-        val phase = phaseState.value
+        val barCorner = CornerRadius(barW / 2f, barW / 2f)
+        val glowExpandX = 2.dp.toPx()
+        val glowExpandY = 2.5.dp.toPx()
+        val glowCorner = CornerRadius((barW + glowExpandX * 2f) / 2f, (barW + glowExpandX * 2f) / 2f)
+        val centerIdx = (count - 1) / 2f
+        val halfSpan = count / 2f
+        val snap = reactiveSnapProvider()
 
         for (i in 0 until count) {
-            val base = baseFactors[i]
-            val shift = ((i % 4) * 0.25f + phase) % 1f
-            val animated = 0.2f + 0.8f * abs(shift - 0.5f) * 2f * (0.4f + base * 0.6f)
-            val bh = (maxH * animated).coerceAtLeast(minH)
-            drawRoundRect(
-                color = barColor,
-                topLeft = Offset(i * step, centerY - bh / 2f),
-                size = Size(barW, bh),
-                cornerRadius = corner,
-            )
+            val normDist = abs(i - centerIdx) / halfSpan
+            val x = i * slotW + (slotW - barW) * 0.5f
+
+            if (isPlaying && !lowPowerMode) {
+                val level = neonSpectrumBarLevel(
+                    index = i,
+                    normDistFromCenter = normDist,
+                    snap = snap,
+                    minFloor = 0.16f,
+                )
+                val bh = (maxH * level).coerceAtLeast(minH)
+                val topY = centerY - bh * 0.5f
+                val baseColor = when {
+                    rgbPalette.isActive -> when (i % 3) {
+                        0 -> activePrimary
+                        1 -> activeSecondary
+                        else -> activeTertiary
+                    }
+                    i % 2 == 0 -> activePrimary
+                    else -> activeSecondary
+                }
+                val glowAlpha = (0.14f + level * 0.24f).coerceIn(0.10f, 0.38f)
+                drawRoundRect(
+                    color = baseColor.copy(alpha = glowAlpha),
+                    topLeft = Offset(x - glowExpandX, topY - glowExpandY),
+                    size = Size(barW + glowExpandX * 2f, bh + glowExpandY * 2f),
+                    cornerRadius = glowCorner,
+                )
+                drawRoundRect(
+                    color = baseColor.copy(alpha = (0.58f + level * 0.42f).coerceIn(0.58f, 1f)),
+                    topLeft = Offset(x, topY),
+                    size = Size(barW, bh),
+                    cornerRadius = barCorner,
+                )
+            } else {
+                val bh = (maxH * baseFactors[i]).coerceAtLeast(minH)
+                val restingColor = if (rgbPalette.isActive) {
+                    activePrimary.copy(alpha = 0.36f)
+                } else {
+                    SonoraSurfacePill.copy(alpha = 0.85f)
+                }
+                drawRoundRect(
+                    color = restingColor,
+                    topLeft = Offset(x, centerY - bh * 0.5f),
+                    size = Size(barW, bh),
+                    cornerRadius = barCorner,
+                )
+            }
         }
     }
 }

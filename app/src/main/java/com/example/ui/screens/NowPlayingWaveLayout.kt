@@ -126,6 +126,7 @@ import com.example.ui.components.SonoraBackgroundLayer
 import com.example.ui.components.SonoraBottomNavBar
 import com.example.ui.components.buildRgbMenuPalette
 import com.example.ui.components.formatDurationMs
+import com.example.ui.components.neonSpectrumBarLevel
 import com.example.ui.components.rememberAudioReactiveSnapshot
 import com.example.ui.components.rememberThrottledReactiveSnapshot
 import com.example.ui.theme.SonoraIndigoBadge
@@ -200,6 +201,17 @@ fun NowPlayingWaveLayout(
         isPlaying = playback.isPlaying && !lowPowerMode,
         lowPowerMode = lowPowerMode,
     )
+    // Always feed live Neon Spectrum audio bands to the mirrored waveform seekbar while playing,
+    // even when the background animated theme is set to NONE / Classic.
+    val waveReactiveState = if (effectiveThemeStyle != AnimatedThemeStyle.NONE) {
+        reactiveState
+    } else {
+        rememberAudioReactiveSnapshot(
+            style = if (playback.isPlaying && !lowPowerMode) AnimatedThemeStyle.NEON_SPECTRUM else AnimatedThemeStyle.NONE,
+            isPlaying = playback.isPlaying && !lowPowerMode,
+            lowPowerMode = lowPowerMode,
+        )
+    }
     // Throttled ~18fps state for Compose UI chrome (RGB borders, pills, buttons)
     val uiReactiveState = rememberThrottledReactiveSnapshot(
         source = reactiveState,
@@ -1043,9 +1055,10 @@ fun NowPlayingWaveLayout(
                     trackId = track.id,
                     amplitudes = waveformAmplitudes,
                     smoothPosMsProvider = { smoothPosMs },
-                    reactiveSnapProvider = { reactiveState.value },
+                    reactiveSnapProvider = { waveReactiveState.value },
                     rgbPalette = rgb,
                     isPlaying = playback.isPlaying,
+                    lowPowerMode = lowPowerMode,
                     durationMs = duration,
                     isDragging = isDraggingWaveform,
                     onCommitSeek = { targetMs ->
@@ -1335,6 +1348,7 @@ private fun InteractiveWaveformSeekbar(
     reactiveSnapProvider: () -> AudioReactiveSnapshot,
     rgbPalette: RgbMenuPalette,
     isPlaying: Boolean,
+    lowPowerMode: Boolean,
     durationMs: Long,
     isDragging: Boolean,
     onCommitSeek: (Long) -> Unit,
@@ -1343,8 +1357,10 @@ private fun InteractiveWaveformSeekbar(
     val density = LocalDensity.current
     val barPitchPx = with(density) { 5.4.dp.toPx() }
     val barWidthPx = with(density) { 3.2.dp.toPx() }
+    val glowBarWidthPx = with(density) { 6.2.dp.toPx() }
+    val glowBarExtraHPx = with(density) { 4.dp.toPx() }
     val edgeFadePx = with(density) { 26.dp.toPx() }
-    val minBarHeightPx = with(density) { 2.4.dp.toPx() }
+    val minBarHeightPx = with(density) { 7.dp.toPx() }
     val playheadWidthPx = with(density) { 1.8.dp.toPx() }
     val playheadHaloWidthPx = with(density) { 4.2.dp.toPx() }
 
@@ -1362,6 +1378,7 @@ private fun InteractiveWaveformSeekbar(
     val latestOnCommitSeek by rememberUpdatedState(onCommitSeek)
 
     val corner = remember(barWidthPx) { CornerRadius(barWidthPx / 2f, barWidthPx / 2f) }
+    val glowCorner = remember(glowBarWidthPx) { CornerRadius(glowBarWidthPx / 2f, glowBarWidthPx / 2f) }
     val hasPopulatedWave = remember(amplitudes) { amplitudes != null && amplitudes.any { it > 0.01f } }
 
     Canvas(
@@ -1383,7 +1400,8 @@ private fun InteractiveWaveformSeekbar(
         val totalH = size.height
         val centerX = totalW / 2f
         val centerY = totalH / 2f
-        val maxBarH = totalH * 0.94f
+        val maxBarH = totalH * 0.92f
+        val halfW = (totalW * 0.5f).coerceAtLeast(1f)
 
         val currentMs = latestPosProvider()
         val snap = latestReactiveProvider()
@@ -1391,37 +1409,38 @@ private fun InteractiveWaveformSeekbar(
             .coerceIn(0.0, 1.0)
             .toFloat()
 
+        val themeAccent = SonoraMintAccent
+        val themeSecondary = SonoraIndigoBadge
         val playedColor = if (rgbPalette.isActive) {
-            rgbPalette.secondary.copy(alpha = 0.30f)
+            rgbPalette.secondary.copy(alpha = 0.36f)
         } else {
-            SonoraTextPrimary.copy(alpha = 0.25f)
+            themeSecondary.copy(alpha = 0.34f)
         }
         val unplayedColor = if (rgbPalette.isActive) {
-            rgbPalette.primary.copy(alpha = 0.92f)
+            rgbPalette.primary.copy(alpha = 0.94f)
         } else {
-            SonoraTextPrimary.copy(alpha = 0.90f)
+            themeAccent.copy(alpha = 0.92f)
         }
         val playheadColor = when {
-            isDragging -> if (rgbPalette.isActive) rgbPalette.tertiary else SonoraMintAccent
+            isDragging -> if (rgbPalette.isActive) rgbPalette.tertiary else themeAccent
             rgbPalette.isActive -> rgbPalette.primary
             else -> SonoraTextPrimary.copy(alpha = 0.94f)
         }
         val playheadHaloColor = Color.Black.copy(alpha = 0.38f)
 
         val wave = amplitudes
+        val liveActive = isPlaying && !lowPowerMode && !snap.isSilent
 
         if (!hasPopulatedWave || wave == null) {
-            // While extracting real PCM peaks, show subtle calm placeholder bars (no identical fake sine song shape)
-            val n = 200
+            // Instant live Neon Spectrum mirrored bars while file envelope loads (never blank dots!)
+            val n = 220
             val scrollOffsetPx = smoothProgress * totalWaveWidthPx
             val firstFrac = (scrollOffsetPx - centerX - barWidthPx) / totalWaveWidthPx
             val lastFrac = (scrollOffsetPx + (totalW - centerX) + barWidthPx) / totalWaveWidthPx
             val firstIdx = floor(firstFrac * n).toInt().coerceIn(0, n - 1)
             val lastIdx = ceil(lastFrac * n).toInt().coerceIn(0, n - 1)
 
-            val subtlePulse = if (isPlaying && !snap.isSilent) (snap.bass * 0.14f + snap.beat * 0.10f) else 0f
-
-            fun drawWaitingBars(color: Color) {
+            fun drawLiveSpectrumBars(baseColor: Color, useRgbSweep: Boolean, withGlow: Boolean) {
                 for (idx in firstIdx..lastIdx) {
                     val barCenterFrac = (idx + 0.5f) / n
                     val barCenterX = centerX + (barCenterFrac - smoothProgress) * totalWaveWidthPx
@@ -1430,59 +1449,13 @@ private fun InteractiveWaveformSeekbar(
                     val edgeAlpha = leftEdgeFactor.coerceAtMost(rightEdgeFactor)
                     if (edgeAlpha <= 0.01f) continue
 
-                    val shimmer = if (isPlaying && !snap.isSilent) {
-                        val distCenter = abs(barCenterX - centerX) / (totalW * 0.5f)
-                        (1f - distCenter).coerceIn(0f, 1f) * subtlePulse
-                    } else 0f
-                    val barH = (minBarHeightPx + maxBarH * shimmer).coerceAtLeast(minBarHeightPx)
-                    drawRoundRect(
-                        color = color.copy(alpha = color.alpha * 0.55f * edgeAlpha),
-                        topLeft = Offset(barCenterX - barWidthPx / 2f, centerY - barH / 2f),
-                        size = Size(barWidthPx, barH),
-                        cornerRadius = corner,
-                    )
-                }
-            }
-            clipRect(left = 0f, top = 0f, right = centerX, bottom = totalH) {
-                drawWaitingBars(playedColor)
-            }
-            clipRect(left = centerX, top = 0f, right = totalW, bottom = totalH) {
-                drawWaitingBars(unplayedColor)
-            }
-        } else {
-            val n = wave.size
-            val scrollOffsetPx = smoothProgress * totalWaveWidthPx
-
-            val firstFrac = (scrollOffsetPx - centerX - barWidthPx) / totalWaveWidthPx
-            val lastFrac = (scrollOffsetPx + (totalW - centerX) + barWidthPx) / totalWaveWidthPx
-            val firstIdx = floor(firstFrac * n).toInt().coerceIn(0, n - 1)
-            val lastIdx = ceil(lastFrac * n).toInt().coerceIn(0, n - 1)
-
-            val beatBoost = if (isPlaying && !snap.isSilent) {
-                (1f + snap.beat * 0.16f + snap.bass * 0.08f).coerceAtMost(1.26f)
-            } else 1f
-
-            fun drawVisibleBars(baseColor: Color, useRgbSweep: Boolean) {
-                for (idx in firstIdx..lastIdx) {
-                    val barCenterFrac = (idx + 0.5f) / n
-                    val barCenterX = centerX + (barCenterFrac - smoothProgress) * totalWaveWidthPx
-                    val leftEdgeFactor = (barCenterX / edgeFadePx).coerceIn(0f, 1f)
-                    val rightEdgeFactor = ((totalW - barCenterX) / edgeFadePx).coerceIn(0f, 1f)
-                    val edgeAlpha = leftEdgeFactor.coerceAtMost(rightEdgeFactor)
-                    if (edgeAlpha <= 0.01f) continue
-
-                    val rawAmp = wave[idx].coerceIn(0f, 1f)
-                    // If bucket hasn't arrived yet in partial/live mode, keep it gently alive
-                    val effAmp = if (rawAmp <= 0.005f) {
-                        0.03f
+                    val distCenter = (abs(barCenterX - centerX) / halfW).coerceIn(0f, 1f)
+                    val specAmp = if (liveActive) {
+                        neonSpectrumBarLevel(idx, distCenter, snap, minFloor = 0.14f)
                     } else {
-                        (rawAmp * reveal * beatBoost).coerceIn(0.03f, 1f)
+                        0.16f + 0.06f * sin(idx * 0.65f)
                     }
-                    val barH = if (effAmp <= 0.04f) {
-                        minBarHeightPx
-                    } else {
-                        (maxBarH * effAmp).coerceAtLeast(minBarHeightPx)
-                    }
+                    val barH = (maxBarH * specAmp).coerceAtLeast(minBarHeightPx)
                     val barColor = if (useRgbSweep) {
                         val barHue = (snap.hueDeg + idx * 5.5f) % 360f
                         Color.hsv(
@@ -1496,6 +1469,87 @@ private fun InteractiveWaveformSeekbar(
                     } else {
                         baseColor
                     }
+                    if (withGlow && !lowPowerMode) {
+                        val glowH = (barH + glowBarExtraHPx).coerceAtMost(totalH)
+                        drawRoundRect(
+                            color = barColor.copy(alpha = barColor.alpha * 0.24f),
+                            topLeft = Offset(barCenterX - glowBarWidthPx / 2f, centerY - glowH / 2f),
+                            size = Size(glowBarWidthPx, glowH),
+                            cornerRadius = glowCorner,
+                        )
+                    }
+                    drawRoundRect(
+                        color = barColor,
+                        topLeft = Offset(barCenterX - barWidthPx / 2f, centerY - barH / 2f),
+                        size = Size(barWidthPx, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+            clipRect(left = 0f, top = 0f, right = centerX, bottom = totalH) {
+                drawLiveSpectrumBars(playedColor, useRgbSweep = rgbPalette.isActive, withGlow = false)
+            }
+            clipRect(left = centerX, top = 0f, right = totalW, bottom = totalH) {
+                drawLiveSpectrumBars(unplayedColor, useRgbSweep = rgbPalette.isActive, withGlow = true)
+            }
+        } else {
+            val n = wave.size
+            val scrollOffsetPx = smoothProgress * totalWaveWidthPx
+
+            val firstFrac = (scrollOffsetPx - centerX - barWidthPx) / totalWaveWidthPx
+            val lastFrac = (scrollOffsetPx + (totalW - centerX) + barWidthPx) / totalWaveWidthPx
+            val firstIdx = floor(firstFrac * n).toInt().coerceIn(0, n - 1)
+            val lastIdx = ceil(lastFrac * n).toInt().coerceIn(0, n - 1)
+
+            fun drawVisibleBars(baseColor: Color, useRgbSweep: Boolean, withGlow: Boolean) {
+                for (idx in firstIdx..lastIdx) {
+                    val barCenterFrac = (idx + 0.5f) / n
+                    val barCenterX = centerX + (barCenterFrac - smoothProgress) * totalWaveWidthPx
+                    val leftEdgeFactor = (barCenterX / edgeFadePx).coerceIn(0f, 1f)
+                    val rightEdgeFactor = ((totalW - barCenterX) / edgeFadePx).coerceIn(0f, 1f)
+                    val edgeAlpha = leftEdgeFactor.coerceAtMost(rightEdgeFactor)
+                    if (edgeAlpha <= 0.01f) continue
+
+                    val distCenter = (abs(barCenterX - centerX) / halfW).coerceIn(0f, 1f)
+                    val rawAmp = wave[idx].coerceIn(0f, 1f)
+                    val baseAmp = if (rawAmp <= 0.01f) 0.14f else rawAmp.coerceAtLeast(0.14f)
+
+                    // Fuse continuous song envelope with live multi-band Neon Spectrum energy so every bar
+                    // rides the exact beat without dead gaps or dots.
+                    val effAmp = if (liveActive && !isDragging) {
+                        val specAmp = neonSpectrumBarLevel(idx, distCenter, snap, minFloor = 0.14f)
+                        val pulseWeight = (0.58f - distCenter * 0.22f).coerceIn(0.32f, 0.58f)
+                        val fused = baseAmp * (1f - pulseWeight) + (baseAmp * 0.42f + specAmp * 0.85f) * pulseWeight
+                        (fused * reveal * (1f + snap.beat * 0.14f)).coerceIn(0.14f, 1f)
+                    } else {
+                        (baseAmp * reveal).coerceIn(0.14f, 1f)
+                    }
+
+                    val barH = (maxBarH * effAmp).coerceAtLeast(minBarHeightPx)
+                    val barColor = if (useRgbSweep) {
+                        val barHue = (snap.hueDeg + idx * 5.5f) % 360f
+                        Color.hsv(
+                            hue = barHue,
+                            saturation = if (snap.isSilent) 0.55f else 0.88f,
+                            value = if (snap.isSilent) 0.72f else 0.96f,
+                            alpha = baseColor.alpha * edgeAlpha,
+                        )
+                    } else if (edgeAlpha < 0.99f) {
+                        baseColor.copy(alpha = baseColor.alpha * edgeAlpha)
+                    } else {
+                        baseColor
+                    }
+
+                    if (withGlow && !lowPowerMode) {
+                        val glowH = (barH + glowBarExtraHPx).coerceAtMost(totalH)
+                        val glowAlpha = if (liveActive) 0.24f + snap.beat * 0.12f else 0.16f
+                        drawRoundRect(
+                            color = barColor.copy(alpha = (barColor.alpha * glowAlpha).coerceIn(0f, 0.5f)),
+                            topLeft = Offset(barCenterX - glowBarWidthPx / 2f, centerY - glowH / 2f),
+                            size = Size(glowBarWidthPx, glowH),
+                            cornerRadius = glowCorner,
+                        )
+                    }
                     drawRoundRect(
                         color = barColor,
                         topLeft = Offset(barCenterX - barWidthPx / 2f, centerY - barH / 2f),
@@ -1506,10 +1560,10 @@ private fun InteractiveWaveformSeekbar(
             }
 
             clipRect(left = 0f, top = 0f, right = centerX, bottom = totalH) {
-                drawVisibleBars(playedColor, useRgbSweep = rgbPalette.isActive)
+                drawVisibleBars(playedColor, useRgbSweep = rgbPalette.isActive, withGlow = false)
             }
             clipRect(left = centerX, top = 0f, right = totalW, bottom = totalH) {
-                drawVisibleBars(unplayedColor, useRgbSweep = rgbPalette.isActive)
+                drawVisibleBars(unplayedColor, useRgbSweep = rgbPalette.isActive, withGlow = true)
             }
         }
 

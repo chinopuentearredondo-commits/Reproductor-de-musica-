@@ -3,11 +3,17 @@ package com.example.playback
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.LruCache
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Player
+import androidx.media3.common.util.BitmapLoader
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -16,6 +22,11 @@ import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.example.MainActivity
+import com.example.R
+import com.example.ui.components.TrackArtworkFetcher
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +35,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -32,6 +45,7 @@ class SonoraMediaService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var primaryPlayer: ExoPlayer? = null
     private var fadeOutPlayer: ExoPlayer? = null
+    private var notificationBitmapLoader: SonoraNotificationBitmapLoader? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var monitorJob: Job? = null
     private var crossfadeJob: Job? = null
@@ -138,8 +152,12 @@ class SonoraMediaService : MediaSessionService() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
+        val bitmapLoader = SonoraNotificationBitmapLoader(this)
+        notificationBitmapLoader = bitmapLoader
+
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivityIntent)
+            .setBitmapLoader(bitmapLoader)
             .build()
         ensureMonitorRunning()
     }
@@ -265,6 +283,8 @@ class SonoraMediaService : MediaSessionService() {
         cancelCrossfade()
         monitorJob?.cancel()
         serviceScope.cancel()
+        notificationBitmapLoader?.release()
+        notificationBitmapLoader = null
         fadeOutPlayer?.release()
         fadeOutPlayer = null
         mediaSession?.run {
@@ -274,5 +294,83 @@ class SonoraMediaService : MediaSessionService() {
         }
         primaryPlayer = null
         super.onDestroy()
+    }
+}
+
+/**
+ * Custom Media3 BitmapLoader that intercepts `sonora-art://track` URIs and extracts
+ * each track's OWN embedded artwork first (via TrackArtworkFetcher) so notifications,
+ * lock screen, and Bluetooth controls always match the cover shown inside the app.
+ */
+@OptIn(UnstableApi::class)
+private class SonoraNotificationBitmapLoader(
+    context: Context,
+) : BitmapLoader {
+
+    private val appContext = context.applicationContext
+    private val executor = MoreExecutors.listeningDecorator(Executors.newFixedThreadPool(2))
+    private val delegate = DataSourceBitmapLoader(appContext)
+    private val memoryCache = LruCache<String, Bitmap>(16)
+
+    override fun supportsMimeType(mimeType: String): Boolean {
+        return delegate.supportsMimeType(mimeType)
+    }
+
+    override fun decodeBitmap(data: ByteArray): ListenableFuture<Bitmap> {
+        return delegate.decodeBitmap(data)
+    }
+
+    override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
+        if (uri.scheme == PlaybackController.ARTWORK_PROXY_SCHEME) {
+            val trackId = uri.getQueryParameter("id").orEmpty()
+            val trackUri = uri.getQueryParameter("trackUri").orEmpty()
+            val albumUri = uri.getQueryParameter("albumUri")
+            val cacheKey = "$trackId|$trackUri"
+            val cached = synchronized(memoryCache) {
+                memoryCache.get(cacheKey)?.takeIf { !it.isRecycled }
+            }
+            if (cached != null) {
+                return Futures.immediateFuture(cached)
+            }
+            return executor.submit<Bitmap> {
+                val loaded = if (trackUri.isNotBlank()) {
+                    TrackArtworkFetcher.loadTrackArtworkBitmap(
+                        context = appContext,
+                        contentUri = trackUri,
+                        albumArtUri = albumUri,
+                        targetPx = 512,
+                        trackId = trackId.ifBlank { null },
+                    )
+                } else {
+                    null
+                }
+                val finalBitmap = loaded ?: loadFallbackBitmap(trackId)
+                    ?: throw IllegalStateException("No artwork available for $trackId")
+                synchronized(memoryCache) {
+                    memoryCache.put(cacheKey, finalBitmap)
+                }
+                finalBitmap
+            }
+        }
+        return delegate.loadBitmap(uri)
+    }
+
+    private fun loadFallbackBitmap(trackId: String): Bitmap? {
+        val fallbackRes = if (abs(trackId.hashCode()) % 2 == 0) {
+            R.drawable.img_album_fallback_emerald
+        } else {
+            R.drawable.img_album_fallback_indigo
+        }
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+            BitmapFactory.decodeResource(appContext.resources, fallbackRes, opts)
+        }.getOrNull()
+    }
+
+    fun release() {
+        runCatching { executor.shutdownNow() }
+        synchronized(memoryCache) {
+            memoryCache.evictAll()
+        }
     }
 }

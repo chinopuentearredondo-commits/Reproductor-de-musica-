@@ -692,17 +692,7 @@ fun ReactiveThemeBackground(
 
                     for (i in 0 until barCount) {
                         val normDist = abs((i - (barCount - 1) / 2f) / (barCount / 2f))
-                        val bandEnergy = when {
-                            normDist < 0.35f -> snap.bass * 0.85f + snap.beat * 0.30f
-                            normDist < 0.70f -> snap.mid * 0.85f + snap.volume * 0.25f
-                            else -> snap.treble * 0.90f + snap.volume * 0.20f
-                        }
-                        val shimmer = 0.78f + 0.22f * sin(snap.phase * 2.4f + i * 0.85f)
-                        val frac = if (snap.isSilent) {
-                            0.03f
-                        } else {
-                            (bandEnergy * shimmer * (1f - normDist * 0.22f)).coerceIn(0.03f, 1f)
-                        }
+                        val frac = neonSpectrumBarLevel(i, normDist, snap)
                         val bh = (maxBarH * frac).coerceAtLeast(minBarH)
                         val left = i * slotW + (slotW - barW) * 0.5f
                         val alpha = if (snap.isSilent) 0.10f else (0.18f + frac * 0.32f)
@@ -795,4 +785,27 @@ fun ReactiveThemeBackground(
         }
     }
 }
+
+/**
+ * Shared Neon Spectrum bar height calculation so background bars, the scrolling
+ * waveform seekbar, and the classic wave strip stay locked to the exact same rhythm
+ * and band energy without silent gaps.
+ */
+fun neonSpectrumBarLevel(
+    index: Int,
+    normDistFromCenter: Float,
+    snap: AudioReactiveSnapshot,
+    minFloor: Float = 0.08f,
+): Float {
+    if (snap.isSilent) return minFloor
+    val dist = normDistFromCenter.coerceIn(0f, 1f)
+    val bandEnergy = when {
+        dist < 0.35f -> snap.subBass * 0.30f + snap.bass * 0.65f + snap.beat * 0.32f
+        dist < 0.70f -> snap.mid * 0.85f + snap.volume * 0.28f
+        else -> snap.treble * 0.90f + snap.volume * 0.24f
+    }
+    val shimmer = 0.78f + 0.22f * sin(snap.phase * 2.4f + index * 0.85f)
+    return (bandEnergy * shimmer * (1f - dist * 0.20f)).coerceIn(minFloor, 1f)
+}
+
 
